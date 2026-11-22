@@ -223,21 +223,6 @@ services:
       redis:
         condition: service_healthy
 
-  strategy-oco-dual-stop:
-    <<: *common
-    build:
-      context: .
-      dockerfile: services/strategy-oco/Dockerfile
-    container_name: mt5-strategy-oco-dual-stop
-    environment:
-      STRATEGY_NAME: oco-dual-stop
-      HTTP_PORT: "8080"
-      DASHBOARD_URL: http://dashboard:3000
-      LOG_LEVEL: ${LOG_LEVEL}
-    depends_on:
-      redis:
-        condition: service_healthy
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Dashboard
 # ─────────────────────────────────────────────────────────────────────────────

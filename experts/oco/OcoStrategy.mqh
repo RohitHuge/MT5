@@ -1,0 +1,1206 @@
+//+------------------------------------------------------------------+
+//| OcoStrategy.mqh — OCO dual-stop breakout with trailing SL        |
+//| Pure strategy logic. No HTTP, no Python. Runs identically in the |
+//| live terminal and in the MT5 Strategy Tester.                    |
+//+------------------------------------------------------------------+
+#ifndef __OCO_STRATEGY_MQH__
+#define __OCO_STRATEGY_MQH__
+
+#include "OcoTypes.mqh"
+#include "OcoConfig.mqh"
+
+class COcoStrategy
+{
+private:
+   StrategyConfig     m_cfg;
+   ENUM_OCO_STATE     m_state;
+   bool               m_enabled;
+   string             m_symbol;
+   string             m_group;
+   string             m_last_error;
+   string             m_pending_exit;
+   ulong              m_group_seq;
+   datetime           m_last_bar_time;
+   datetime           m_pending_since;
+   datetime           m_cooldown_until;
+   double             m_pip;
+   double             m_atr;
+   double             m_atr_pips;
+
+   int                m_atr_handle;
+   int                m_ema_fast_handle;
+   int                m_ema_slow_handle;
+
+   OcoLeg             m_legs[2];
+   OcoTrade           m_trade;
+   OcoClosedRecord    m_closed[];
+
+   int                m_csv;
+
+public:
+   COcoStrategy()
+   {
+      m_state           = OCO_DISARMED;
+      m_enabled         = false;
+      m_symbol          = "";
+      m_group           = "";
+      m_last_error      = "";
+      m_pending_exit    = "";
+      m_group_seq       = 0;
+      m_last_bar_time   = 0;
+      m_pending_since   = 0;
+      m_cooldown_until  = 0;
+      m_pip             = 0.01;
+      m_atr             = 0.0;
+      m_atr_pips        = 0.0;
+      m_atr_handle      = INVALID_HANDLE;
+      m_ema_fast_handle = INVALID_HANDLE;
+      m_ema_slow_handle = INVALID_HANDLE;
+      m_csv             = INVALID_HANDLE;
+
+      m_legs[0].active = false;
+      m_legs[1].active = false;
+      m_trade.active   = false;
+   }
+
+   //------------------------------------------------------------------
+   // lifecycle
+   //------------------------------------------------------------------
+   bool Init(StrategyConfig &cfg, bool start_enabled)
+   {
+      m_cfg     = cfg;
+      m_symbol  = _Symbol;
+      m_pip     = m_cfg.Pip();
+      m_enabled = start_enabled;
+
+      string err = "";
+      if(!m_cfg.Validate(err))
+      {
+         m_last_error = "config: " + err;
+         return false;
+      }
+
+      m_atr_handle      = iATR(_Symbol, PERIOD_M1, (m_cfg.atr_period > 0 ? m_cfg.atr_period : 14));
+      m_ema_fast_handle = iMA(_Symbol, PERIOD_M1, m_cfg.ema_fast, 0, MODE_EMA, PRICE_CLOSE);
+      m_ema_slow_handle = iMA(_Symbol, PERIOD_M1, m_cfg.ema_slow, 0, MODE_EMA, PRICE_CLOSE);
+
+      if(m_atr_handle == INVALID_HANDLE ||
+         m_ema_fast_handle == INVALID_HANDLE ||
+         m_ema_slow_handle == INVALID_HANDLE)
+      {
+         m_last_error = "indicator handle creation failed";
+         return false;
+      }
+
+      OpenCsv();
+      m_state = m_enabled ? OCO_WAITING : OCO_DISARMED;
+      Rehydrate();
+      return true;
+   }
+
+   void Deinit()
+   {
+      if(m_csv != INVALID_HANDLE) { FileClose(m_csv); m_csv = INVALID_HANDLE; }
+      if(m_atr_handle      != INVALID_HANDLE) IndicatorRelease(m_atr_handle);
+      if(m_ema_fast_handle != INVALID_HANDLE) IndicatorRelease(m_ema_fast_handle);
+      if(m_ema_slow_handle != INVALID_HANDLE) IndicatorRelease(m_ema_slow_handle);
+   }
+
+   void Enable(bool on)
+   {
+      m_enabled = on;
+      if(!on && m_state == OCO_WAITING) m_state = OCO_DISARMED;
+      if(on  && m_state == OCO_DISARMED) m_state = OCO_WAITING;
+   }
+
+   //------------------------------------------------------------------
+   // event handlers
+   //------------------------------------------------------------------
+   void OnTick()
+   {
+      if(m_state == OCO_ACTIVE)
+         ManageTrade();
+
+      if(m_state == OCO_PENDING)
+         CheckPending();
+
+      datetime bar_time = iTime(_Symbol, PERIOD_M1, 0);
+      if(bar_time > 0 && bar_time != m_last_bar_time)
+      {
+         m_last_bar_time = bar_time;
+         OnNewBar();
+      }
+   }
+
+   void OnTradeTransaction(const MqlTradeTransaction &trans,
+                           const MqlTradeRequest &request,
+                           const MqlTradeResult &result)
+   {
+      if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
+      {
+         if(trans.deal == 0) return;
+         if(!HistoryDealSelect(trans.deal)) return;
+
+         if(HistoryDealGetString(trans.deal, DEAL_SYMBOL) != _Symbol) return;
+         if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != m_cfg.magic) return;
+
+         long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+
+         if(entry == DEAL_ENTRY_IN)
+         {
+            ulong pos    = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+            ulong ord    = (ulong)HistoryDealGetInteger(trans.deal, DEAL_ORDER);
+            long  dtype  = HistoryDealGetInteger(trans.deal, DEAL_TYPE);
+            double price = HistoryDealGetDouble(trans.deal, DEAL_PRICE);
+            double vol   = HistoryDealGetDouble(trans.deal, DEAL_VOLUME);
+            datetime dt  = (datetime)HistoryDealGetInteger(trans.deal, DEAL_TIME);
+
+            if(m_state != OCO_ACTIVE)
+            {
+               m_trade.position_ticket = pos;
+               m_trade.order_ticket    = ord;
+               m_trade.type            = (dtype == DEAL_TYPE_BUY)
+                                          ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
+               m_trade.entry           = price;
+               m_trade.peak            = price;
+               m_trade.lowest          = price;
+               m_trade.lots            = vol;
+               m_trade.opened_at       = dt;
+               m_trade.partial_done    = false;
+               m_trade.bars_since_peak = 0;
+               m_trade.initial_sl      = 0.0;
+               m_trade.current_sl      = 0.0;
+               m_trade.active          = true;
+
+               if(PositionSelectByTicket(pos))
+               {
+                  m_trade.initial_sl = PositionGetDouble(POSITION_SL);
+                  m_trade.current_sl = PositionGetDouble(POSITION_SL);
+                  m_trade.lots       = PositionGetDouble(POSITION_VOLUME);
+               }
+               m_state       = OCO_ACTIVE;
+               m_pending_exit = "";
+            }
+            CancelSibling(ord);
+         }
+         else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+         {
+            ulong pos = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+            if(m_trade.active && pos == m_trade.position_ticket)
+            {
+               if(PositionSelectByTicket(m_trade.position_ticket))
+               {
+                  double remaining = PositionGetDouble(POSITION_VOLUME);
+                  if(remaining > 0.0)
+                  {
+                     m_trade.lots = remaining;   // partial close
+                     return;
+                  }
+               }
+               RecordClose(trans.deal);
+            }
+         }
+      }
+      else if(trans.type == TRADE_TRANSACTION_ORDER_DELETE)
+      {
+         for(int i = 0; i < 2; i++)
+            if(m_legs[i].active && m_legs[i].ticket == trans.order)
+               m_legs[i].active = false;
+      }
+   }
+
+   //------------------------------------------------------------------
+   // read-only surface (HTTP / reporting)
+   //------------------------------------------------------------------
+   string StateText()
+   {
+      switch(m_state)
+      {
+         case OCO_DISARMED: return "DISARMED";
+         case OCO_WAITING:  return "WAITING";
+         case OCO_PENDING:  return "PENDING";
+         case OCO_ACTIVE:   return "ACTIVE";
+         case OCO_CLOSED:   return "CLOSED";
+         case OCO_ERROR:    return "ERROR";
+      }
+      return "UNKNOWN";
+   }
+
+   long   Magic()      { return m_cfg.magic; }
+   bool   IsEnabled()  { return m_enabled; }
+   string LastError()  { return m_last_error; }
+
+   string StateJson()
+   {
+      string s = "{";
+      s += JBool("enabled",  m_enabled)       + ",";
+      s += JStr("state",     StateText())     + ",";
+      s += JStr("symbol",    _Symbol)         + ",";
+      s += JStr("group",     m_group)         + ",";
+      s += JInt("magic",     m_cfg.magic)     + ",";
+      s += JInt("tester",    (long)MQLInfoInteger(MQL_TESTER)) + ",";
+
+      s += "\"legs\":[";
+      bool first = true;
+      for(int i = 0; i < 2; i++)
+      {
+         if(!m_legs[i].active) continue;
+         if(!first) s += ",";
+         first = false;
+         s += "{" +
+              JInt("ticket", (long)m_legs[i].ticket)  + "," +
+              JStr("type",   OrderTypeText(m_legs[i].type)) + "," +
+              JNum("price",  m_legs[i].price, _Digits) + "," +
+              JNum("sl",     m_legs[i].sl,    _Digits) + "," +
+              JNum("tp",     m_legs[i].tp,    _Digits) + "," +
+              JNum("lots",   m_legs[i].lots,  2) +
+              "}";
+      }
+      s += "],";
+
+      s += "\"trade\":" + TradeJson() + ",";
+      s += JStr("cooldown_until", TimeToString(m_cooldown_until, TIME_DATE|TIME_SECONDS)) + ",";
+      s += JNum("atr_pips", m_atr_pips, 2) + ",";
+      s += JStr("last_error", m_last_error);
+      s += "}";
+      return s;
+   }
+
+   string ConfigJson()
+   {
+      string s = "{";
+      s += JInt("magic", (long)m_cfg.magic) + ",";
+      s += JNum("lots", m_cfg.lots, 2) + ",";
+      s += JInt("pip_points", m_cfg.pip_points) + ",";
+      s += JInt("reference_method", (long)m_cfg.reference_method) + ",";
+      s += JInt("midpoint_bars", m_cfg.midpoint_bars) + ",";
+      s += JNum("distance_pips", m_cfg.distance_pips, 2) + ",";
+      s += JNum("initial_sl_pips", m_cfg.initial_sl_pips, 2) + ",";
+      s += JNum("trail_activation_pips", m_cfg.trail_activation_pips, 2) + ",";
+      s += JNum("trail_distance_pips", m_cfg.trail_distance_pips, 2) + ",";
+      s += JNum("trail_step_pips", m_cfg.trail_step_pips, 2) + ",";
+      s += JBool("use_atr_trail", m_cfg.use_atr_trail) + ",";
+      s += JNum("trail_atr_multiplier", m_cfg.trail_atr_multiplier, 3) + ",";
+      s += JInt("atr_period", m_cfg.atr_period) + ",";
+      s += JInt("trail_tighten_after_bars", m_cfg.trail_tighten_after_bars) + ",";
+      s += JNum("trail_tighten_step_pips", m_cfg.trail_tighten_step_pips, 2) + ",";
+      s += JNum("trail_min_distance_pips", m_cfg.trail_min_distance_pips, 2) + ",";
+      s += JNum("hard_tp_pips", m_cfg.hard_tp_pips, 2) + ",";
+      s += JNum("partial_tp_pips", m_cfg.partial_tp_pips, 2) + ",";
+      s += JNum("partial_close_pct", m_cfg.partial_close_pct, 2) + ",";
+      s += JInt("max_holding_bars", m_cfg.max_holding_bars) + ",";
+      s += JInt("pending_expiry_bars", m_cfg.pending_expiry_bars) + ",";
+      s += JInt("cooldown_bars", m_cfg.cooldown_bars) + ",";
+      s += JInt("session_filter", (long)m_cfg.session_filter) + ",";
+      s += JBool("trend_filter", m_cfg.trend_filter) + ",";
+      s += JInt("ema_fast", m_cfg.ema_fast) + ",";
+      s += JInt("ema_slow", m_cfg.ema_slow) + ",";
+      s += JNum("min_atr_pips", m_cfg.min_atr_pips, 2) + ",";
+      s += JInt("max_spread_points", m_cfg.max_spread_points);
+      s += "}";
+      return s;
+   }
+
+   //------------------------------------------------------------------
+   // runtime config update (POST /config)
+   //------------------------------------------------------------------
+   bool ApplyConfigJson(string body, bool force, string &err)
+   {
+      err = "";
+      StrategyConfig c = m_cfg;
+
+      string v;
+
+      v = JsonField(body, "magic");                  if(v != "") c.magic = (long)StringToInteger(v);
+      v = JsonField(body, "lots");                   if(v != "") c.lots = StringToDouble(v);
+      v = JsonField(body, "pip_points");             if(v != "") c.pip_points = (int)StringToInteger(v);
+      v = JsonField(body, "reference_method");       if(v != "") c.reference_method = (ENUM_OCO_REF)StringToInteger(v);
+      v = JsonField(body, "midpoint_bars");          if(v != "") c.midpoint_bars = (int)StringToInteger(v);
+      v = JsonField(body, "distance_pips");          if(v != "") c.distance_pips = StringToDouble(v);
+      v = JsonField(body, "initial_sl_pips");        if(v != "") c.initial_sl_pips = StringToDouble(v);
+      v = JsonField(body, "trail_activation_pips");  if(v != "") c.trail_activation_pips = StringToDouble(v);
+      v = JsonField(body, "trail_distance_pips");    if(v != "") c.trail_distance_pips = StringToDouble(v);
+      v = JsonField(body, "trail_step_pips");        if(v != "") c.trail_step_pips = StringToDouble(v);
+      v = JsonField(body, "use_atr_trail");          if(v != "") c.use_atr_trail = JsonBoolValue(v);
+      v = JsonField(body, "trail_atr_multiplier");   if(v != "") c.trail_atr_multiplier = StringToDouble(v);
+      v = JsonField(body, "atr_period");             if(v != "") c.atr_period = (int)StringToInteger(v);
+      v = JsonField(body, "trail_tighten_after_bars"); if(v != "") c.trail_tighten_after_bars = (int)StringToInteger(v);
+      v = JsonField(body, "trail_tighten_step_pips");  if(v != "") c.trail_tighten_step_pips = StringToDouble(v);
+      v = JsonField(body, "trail_min_distance_pips");  if(v != "") c.trail_min_distance_pips = StringToDouble(v);
+      v = JsonField(body, "hard_tp_pips");           if(v != "") c.hard_tp_pips = StringToDouble(v);
+      v = JsonField(body, "partial_tp_pips");        if(v != "") c.partial_tp_pips = StringToDouble(v);
+      v = JsonField(body, "partial_close_pct");      if(v != "") c.partial_close_pct = StringToDouble(v);
+      v = JsonField(body, "max_holding_bars");       if(v != "") c.max_holding_bars = (int)StringToInteger(v);
+      v = JsonField(body, "pending_expiry_bars");    if(v != "") c.pending_expiry_bars = (int)StringToInteger(v);
+      v = JsonField(body, "cooldown_bars");          if(v != "") c.cooldown_bars = (int)StringToInteger(v);
+      v = JsonField(body, "session_filter");         if(v != "") c.session_filter = (ENUM_OCO_SESSION)StringToInteger(v);
+      v = JsonField(body, "trend_filter");           if(v != "") c.trend_filter = JsonBoolValue(v);
+      v = JsonField(body, "ema_fast");               if(v != "") c.ema_fast = (int)StringToInteger(v);
+      v = JsonField(body, "ema_slow");               if(v != "") c.ema_slow = (int)StringToInteger(v);
+      v = JsonField(body, "min_atr_pips");           if(v != "") c.min_atr_pips = StringToDouble(v);
+      v = JsonField(body, "max_spread_points");      if(v != "") c.max_spread_points = (int)StringToInteger(v);
+
+      if(!c.Validate(err))
+         return false;
+
+      bool busy = (m_state == OCO_PENDING || m_state == OCO_ACTIVE);
+      if(busy && !force)
+      {
+         err = "cycle active; pass force=true to change config";
+         return false;
+      }
+      if(busy && c.magic != m_cfg.magic)
+      {
+         err = "cannot change magic while a cycle is active";
+         return false;
+      }
+
+      bool periods_changed = (c.atr_period != m_cfg.atr_period ||
+                              c.ema_fast  != m_cfg.ema_fast  ||
+                              c.ema_slow  != m_cfg.ema_slow);
+
+      m_cfg = c;
+      m_pip = m_cfg.Pip();
+
+      if(periods_changed)
+         RecreateIndicators();
+
+      if(!MQLInfoInteger(MQL_TESTER))
+         m_cfg.Save();
+
+      return true;
+   }
+
+   string OrdersJson()
+   {
+      string s = "[";
+      bool first = true;
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || !OrderSelect(t)) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+         if((long)OrderGetInteger(ORDER_MAGIC) != m_cfg.magic) continue;
+
+         if(!first) s += ",";
+         first = false;
+         s += "{" +
+              JInt("ticket", (long)t) + "," +
+              JStr("type", OrderTypeText((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE))) + "," +
+              JNum("price", OrderGetDouble(ORDER_PRICE_OPEN), _Digits) + "," +
+              JNum("sl", OrderGetDouble(ORDER_SL), _Digits) + "," +
+              JNum("tp", OrderGetDouble(ORDER_TP), _Digits) + "," +
+              JNum("lots", OrderGetDouble(ORDER_VOLUME_CURRENT), 2) + "," +
+              JStr("comment", OrderGetString(ORDER_COMMENT)) +
+              "}";
+      }
+      s += "]";
+      return s;
+   }
+
+   string HistoryJson()
+   {
+      string s = "[";
+      int n = ArraySize(m_closed);
+      for(int i = 0; i < n; i++)
+      {
+         if(i > 0) s += ",";
+         s += "{" +
+              JInt("ticket", (long)m_closed[i].ticket) + "," +
+              JStr("direction", m_closed[i].direction) + "," +
+              JNum("entry", m_closed[i].entry, _Digits) + "," +
+              JNum("initial_sl", m_closed[i].initial_sl, _Digits) + "," +
+              JNum("final_sl", m_closed[i].final_sl, _Digits) + "," +
+              JNum("peak", m_closed[i].peak, _Digits) + "," +
+              JNum("exit_price", m_closed[i].exit_price, _Digits) + "," +
+              JStr("reason", m_closed[i].reason) + "," +
+              JNum("lots", m_closed[i].lots, 2) + "," +
+              JNum("profit", m_closed[i].profit, 2) + "," +
+              JStr("opened_at", TimeToString(m_closed[i].opened_at, TIME_DATE|TIME_SECONDS)) + "," +
+              JStr("closed_at", TimeToString(m_closed[i].closed_at, TIME_DATE|TIME_SECONDS)) + "," +
+              JInt("bars_held", m_closed[i].bars_held) +
+              "}";
+      }
+      s += "]";
+      return s;
+   }
+
+private:
+   //------------------------------------------------------------------
+   // cycle logic
+   //------------------------------------------------------------------
+   void OnNewBar()
+   {
+      UpdateIndicators();
+
+      if(m_state == OCO_ACTIVE)
+         m_trade.bars_since_peak++;
+
+      if(m_state == OCO_CLOSED)
+         m_state = OCO_WAITING;
+
+      if(m_state == OCO_PENDING && m_cfg.pending_expiry_bars > 0)
+      {
+         if((long)TimeCurrent() - (long)m_pending_since >= (long)m_cfg.pending_expiry_bars * 60)
+         {
+            CancelAllPending();
+            m_state = OCO_WAITING;
+         }
+      }
+
+      if(m_state != OCO_WAITING || !m_enabled)
+         return;
+
+      if(TimeCurrent() < m_cooldown_until)
+         return;
+
+      if(!FiltersPass())
+         return;
+
+      Arm();
+   }
+
+   bool FiltersPass()
+   {
+      if(!SessionAllowed()) return false;
+
+      if(m_cfg.min_atr_pips > 0.0 && m_atr_pips < m_cfg.min_atr_pips)
+         return false;
+
+      if(m_cfg.max_spread_points > 0)
+      {
+         long spread = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+         if(spread > m_cfg.max_spread_points)
+            return false;
+      }
+
+      if(m_cfg.trend_filter && TrendBias() == 0)
+         return false;
+
+      return true;
+   }
+
+   bool SessionAllowed()
+   {
+      if(m_cfg.session_filter == OCO_SESS_ALL) return true;
+      if(m_cfg.session_filter == OCO_SESS_OFF) return false;
+
+      MqlDateTime dt;
+      TimeToStruct(TimeGMT(), dt);
+      int h = dt.hour;
+
+      bool london  = (h >= 7  && h < 16);
+      bool ny      = (h >= 12 && h < 21);
+
+      if(m_cfg.session_filter == OCO_SESS_LONDON_NY) return (london || ny);
+      if(m_cfg.session_filter == OCO_SESS_NY_ONLY)   return ny;
+      if(m_cfg.session_filter == OCO_SESS_LONDON_ONLY) return london;
+      return false;
+   }
+
+   int TrendBias()
+   {
+      double fast = BufferValue(m_ema_fast_handle, 1);
+      double slow = BufferValue(m_ema_slow_handle, 1);
+      if(fast == 0.0 || slow == 0.0) return 0;
+      if(fast > slow) return 1;
+      if(fast < slow) return -1;
+      return 0;
+   }
+
+   bool GetReference(double &ref)
+   {
+      MqlRates r[];
+      ArraySetAsSeries(r, true);
+      int n = CopyRates(_Symbol, PERIOD_M1, 0, MathMax(5, m_cfg.midpoint_bars + 2), r);
+      if(n < 5) return false;
+
+      if(m_cfg.reference_method == OCO_REF_LAST_CLOSE)
+      {
+         ref = r[1].close;
+         return true;
+      }
+      if(m_cfg.reference_method == OCO_REF_PREV_MID)
+      {
+         ref = (r[1].high + r[1].low) / 2.0;
+         return true;
+      }
+      if(m_cfg.reference_method == OCO_REF_MIDPOINT)
+      {
+         double hi = r[1].high, lo = r[1].low;
+         for(int i = 1; i <= m_cfg.midpoint_bars && i < n; i++)
+         {
+            hi = MathMax(hi, r[i].high);
+            lo = MathMin(lo, r[i].low);
+         }
+         ref = (hi + lo) / 2.0;
+         return true;
+      }
+      if(m_cfg.reference_method == OCO_REF_VWAP)
+      {
+         double pv = 0.0, vol = 0.0;
+         for(int i = 1; i <= m_cfg.midpoint_bars && i < n; i++)
+         {
+            double typical = (r[i].high + r[i].low + r[i].close) / 3.0;
+            double v = (double)r[i].tick_volume;
+            pv += typical * v;
+            vol += v;
+         }
+         if(vol <= 0.0) return false;
+         ref = pv / vol;
+         return true;
+      }
+      return false;
+   }
+
+   void Arm()
+   {
+      double ref = 0.0;
+      if(!GetReference(ref))
+      {
+         m_last_error = "reference unavailable";
+         return;
+      }
+
+      double pip     = m_pip;
+      double dist    = m_cfg.distance_pips * pip;
+      double spread  = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+      double minstop = MinStopDistance();
+      double ask     = Ask();
+      double bid     = Bid();
+
+      double buy_stop  = ref + dist + spread;
+      double sell_stop = ref - dist;
+      double buy_sl    = buy_stop  - m_cfg.initial_sl_pips * pip;
+      double sell_sl   = sell_stop + m_cfg.initial_sl_pips * pip;
+      double buy_tp    = (m_cfg.hard_tp_pips > 0) ? buy_stop  + m_cfg.hard_tp_pips * pip : 0.0;
+      double sell_tp   = (m_cfg.hard_tp_pips > 0) ? sell_stop - m_cfg.hard_tp_pips * pip : 0.0;
+
+      buy_stop  = MathMax(buy_stop,  ask + minstop);
+      sell_stop = MathMin(sell_stop, bid - minstop);
+      buy_sl    = MathMin(buy_sl,    buy_stop  - minstop);
+      sell_sl   = MathMax(sell_sl,   sell_stop + minstop);
+
+      int bias = m_cfg.trend_filter ? TrendBias() : 0;
+      bool do_buy  = (!m_cfg.trend_filter || bias == 1);
+      bool do_sell = (!m_cfg.trend_filter || bias == -1);
+      if(!do_buy && !do_sell) return;
+
+      string group   = "g" + IntegerToString((long)(++m_group_seq));
+      string comment = "oco:" + group;
+      if(StringLen(comment) > 31) comment = StringSubstr(comment, 0, 31);
+
+      ulong tb = 0, ts = 0;
+      if(do_buy)  tb = PlacePending(ORDER_TYPE_BUY_STOP,  buy_stop,  buy_sl,  buy_tp,  comment);
+      if(do_sell) ts = PlacePending(ORDER_TYPE_SELL_STOP, sell_stop, sell_sl, sell_tp, comment);
+
+      if((do_buy && tb == 0) || (do_sell && ts == 0))
+      {
+         if(tb != 0) CancelOrder(tb);
+         if(ts != 0) CancelOrder(ts);
+         if(m_last_error == "") m_last_error = "pending placement failed";
+         m_state = OCO_WAITING;
+         return;
+      }
+
+      m_legs[0].active = false;
+      m_legs[1].active = false;
+      int idx = 0;
+      if(tb != 0)
+      {
+         m_legs[idx].ticket = tb; m_legs[idx].type = ORDER_TYPE_BUY_STOP;
+         m_legs[idx].price = buy_stop; m_legs[idx].sl = buy_sl; m_legs[idx].tp = buy_tp;
+         m_legs[idx].lots = NormalizeVolume(m_cfg.lots); m_legs[idx].active = true; idx++;
+      }
+      if(ts != 0)
+      {
+         m_legs[idx].ticket = ts; m_legs[idx].type = ORDER_TYPE_SELL_STOP;
+         m_legs[idx].price = sell_stop; m_legs[idx].sl = sell_sl; m_legs[idx].tp = sell_tp;
+         m_legs[idx].lots = NormalizeVolume(m_cfg.lots); m_legs[idx].active = true;
+      }
+
+      m_group         = group;
+      m_pending_since = TimeCurrent();
+      m_state         = OCO_PENDING;
+      m_last_error    = "";
+   }
+
+   void CheckPending()
+   {
+      for(int i = 0; i < 2; i++)
+      {
+         if(!m_legs[i].active) continue;
+         if(m_legs[i].ticket == 0 || !OrderSelect(m_legs[i].ticket))
+            m_legs[i].active = false;
+      }
+
+      if(m_state == OCO_ACTIVE) return;
+
+      // fallback: if a position exists with our magic, adopt it
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || !PositionSelectByTicket(t)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         if((long)PositionGetInteger(POSITION_MAGIC) != m_cfg.magic) continue;
+         AdoptPosition(t);
+         return;
+      }
+
+      bool any = (m_legs[0].active || m_legs[1].active);
+      if(!any) m_state = OCO_WAITING;
+   }
+
+   void AdoptPosition(ulong ticket)
+   {
+      if(!PositionSelectByTicket(ticket)) return;
+      m_trade.position_ticket = ticket;
+      m_trade.order_ticket    = ticket;
+      m_trade.type            = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+      m_trade.entry           = PositionGetDouble(POSITION_PRICE_OPEN);
+      m_trade.initial_sl      = PositionGetDouble(POSITION_SL);
+      m_trade.current_sl      = PositionGetDouble(POSITION_SL);
+      m_trade.peak            = m_trade.entry;
+      m_trade.lowest          = m_trade.entry;
+      m_trade.lots            = PositionGetDouble(POSITION_VOLUME);
+      m_trade.opened_at       = (datetime)PositionGetInteger(POSITION_TIME);
+      m_trade.partial_done    = false;
+      m_trade.bars_since_peak = 0;
+      m_trade.active          = true;
+      m_state                 = OCO_ACTIVE;
+   }
+
+   void CancelSibling(ulong filled_order)
+   {
+      for(int i = 0; i < 2; i++)
+      {
+         if(!m_legs[i].active) continue;
+         if(m_legs[i].ticket == filled_order)
+         {
+            m_legs[i].active = false;
+            continue;
+         }
+         if(CancelOrder(m_legs[i].ticket)) m_legs[i].active = false;
+      }
+   }
+
+   void CancelAllPending()
+   {
+      for(int i = 0; i < 2; i++)
+      {
+         if(!m_legs[i].active) continue;
+         CancelOrder(m_legs[i].ticket);
+         m_legs[i].active = false;
+      }
+   }
+
+   //------------------------------------------------------------------
+   // trade management
+   //------------------------------------------------------------------
+   void ManageTrade()
+   {
+      if(!m_trade.active) return;
+      if(!PositionSelectByTicket(m_trade.position_ticket)) return;
+
+      double pip = m_pip;
+      double bid = Bid();
+      double ask = Ask();
+      double cur_sl = PositionGetDouble(POSITION_SL);
+      m_trade.current_sl = cur_sl;
+      m_trade.lots       = PositionGetDouble(POSITION_VOLUME);
+
+      if(m_trade.type == POSITION_TYPE_BUY)
+      {
+         if(bid > m_trade.peak)
+         {
+            m_trade.peak = bid;
+            m_trade.bars_since_peak = 0;
+         }
+      }
+      else
+      {
+         if(m_trade.lowest == 0.0 || ask < m_trade.lowest)
+         {
+            m_trade.lowest = ask;
+            m_trade.bars_since_peak = 0;
+         }
+      }
+
+      double profit = (m_trade.type == POSITION_TYPE_BUY)
+                      ? (bid - m_trade.entry) / pip
+                      : (m_trade.entry - ask) / pip;
+
+      // partial close (once)
+      if(!m_trade.partial_done && m_cfg.partial_tp_pips > 0.0 && profit >= m_cfg.partial_tp_pips)
+      {
+         double vol = NormalizeVolume(m_trade.lots * m_cfg.partial_close_pct / 100.0);
+         double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+         if(vol >= vmin && vol < m_trade.lots)
+         {
+            if(CloseVolume(vol, "oco-partial"))
+               m_trade.partial_done = true;
+         }
+      }
+
+      // timeout
+      if(m_cfg.max_holding_bars > 0 &&
+         (long)TimeCurrent() - (long)m_trade.opened_at >= (long)m_cfg.max_holding_bars * 60)
+      {
+         m_pending_exit = "TIMEOUT";
+         CloseVolume(m_trade.lots, "oco-timeout");
+         return;
+      }
+
+      // trailing
+      if(profit < m_cfg.trail_activation_pips)
+         return;
+
+      double dist = m_cfg.trail_distance_pips;
+      if(m_cfg.use_atr_trail && m_atr_pips > 0.0)
+         dist = m_atr_pips * m_cfg.trail_atr_multiplier;
+
+      if(m_cfg.trail_tighten_after_bars > 0 && m_cfg.trail_tighten_step_pips > 0.0 &&
+         m_trade.bars_since_peak >= m_cfg.trail_tighten_after_bars)
+      {
+         int over = m_trade.bars_since_peak - m_cfg.trail_tighten_after_bars + 1;
+         dist -= (double)over * m_cfg.trail_tighten_step_pips;
+      }
+      if(m_cfg.trail_min_distance_pips > 0.0)
+         dist = MathMax(dist, m_cfg.trail_min_distance_pips);
+      if(dist <= 0.0)
+         return;
+
+      double minstop = MinStopDistance();
+      double cand = 0.0;
+      if(m_trade.type == POSITION_TYPE_BUY)
+      {
+         cand = m_trade.peak - dist * pip;
+         cand = MathMin(cand, bid - minstop);
+         if(cur_sl == 0.0 || cand > cur_sl + m_cfg.trail_step_pips * pip)
+         {
+            if(ModifySL(cand)) m_trade.current_sl = cand;
+         }
+      }
+      else
+      {
+         cand = m_trade.lowest + dist * pip;
+         cand = MathMax(cand, ask + minstop);
+         if(cur_sl == 0.0 || cand < cur_sl - m_cfg.trail_step_pips * pip)
+         {
+            if(ModifySL(cand)) m_trade.current_sl = cand;
+         }
+      }
+   }
+
+   void RecordClose(ulong deal)
+   {
+      double exit_price = HistoryDealGetDouble(deal, DEAL_PRICE);
+      double profit     = HistoryDealGetDouble(deal, DEAL_PROFIT);
+      double commission = HistoryDealGetDouble(deal, DEAL_COMMISSION);
+      double swap_v     = HistoryDealGetDouble(deal, DEAL_SWAP);
+      double volume     = HistoryDealGetDouble(deal, DEAL_VOLUME);
+      datetime dtime    = (datetime)HistoryDealGetInteger(deal, DEAL_TIME);
+
+      OcoClosedRecord rec;
+      rec.ticket     = m_trade.position_ticket;
+      rec.direction  = (m_trade.type == POSITION_TYPE_BUY) ? "BUY" : "SELL";
+      rec.entry      = m_trade.entry;
+      rec.initial_sl = m_trade.initial_sl;
+      rec.final_sl   = m_trade.current_sl;
+      rec.peak       = (m_trade.type == POSITION_TYPE_BUY) ? m_trade.peak : m_trade.lowest;
+      rec.exit_price = exit_price;
+      rec.reason     = ExitReasonText(deal);
+      rec.lots       = (volume > 0.0) ? volume : m_trade.lots;
+      rec.profit     = profit + commission + swap_v;
+      rec.opened_at  = m_trade.opened_at;
+      rec.closed_at  = dtime;
+      rec.bars_held  = (int)(((long)dtime - (long)m_trade.opened_at) / 60);
+
+      AppendClosed(rec);
+      WriteCsv(rec);
+
+      m_trade.active    = false;
+      m_state           = OCO_CLOSED;
+      m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
+      m_pending_exit    = "";
+      m_group           = "";
+   }
+
+   string ExitReasonText(ulong deal)
+   {
+      long reason = HistoryDealGetInteger(deal, DEAL_REASON);
+      if(reason == DEAL_REASON_SL) return "SL";
+      if(reason == DEAL_REASON_TP) return "TP";
+      if(m_pending_exit != "") return m_pending_exit;
+      return "MANUAL";
+   }
+
+   //------------------------------------------------------------------
+   // order operations
+   //------------------------------------------------------------------
+   ulong PlacePending(ENUM_ORDER_TYPE type, double price, double sl, double tp, string comment)
+   {
+      ENUM_ORDER_TYPE_FILLING fills[3] = {ORDER_FILLING_RETURN, ORDER_FILLING_FOK, ORDER_FILLING_IOC};
+
+      for(int i = 0; i < 3; i++)
+      {
+         MqlTradeRequest req;
+         MqlTradeResult  res;
+         ZeroMemory(req);
+         ZeroMemory(res);
+
+         req.action       = TRADE_ACTION_PENDING;
+         req.symbol       = _Symbol;
+         req.volume       = NormalizeVolume(m_cfg.lots);
+         req.type         = type;
+         req.price        = NormalizeDouble(price, _Digits);
+         req.sl           = (sl > 0.0) ? NormalizeDouble(sl, _Digits) : 0.0;
+         req.tp           = (tp > 0.0) ? NormalizeDouble(tp, _Digits) : 0.0;
+         req.deviation    = 20;
+         req.magic        = (ulong)m_cfg.magic;
+         req.comment      = comment;
+         req.type_time    = ORDER_TIME_GTC;
+         req.type_filling = fills[i];
+
+         bool ok = OrderSend(req, res);
+         if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED))
+            return res.order;
+
+         if(res.retcode == TRADE_RETCODE_INVALID_FILL)
+            continue;
+
+         m_last_error = "pending " + IntegerToString((long)res.retcode) + ": " + res.comment;
+         return 0;
+      }
+      return 0;
+   }
+
+   bool CancelOrder(ulong ticket)
+   {
+      if(ticket == 0) return false;
+      MqlTradeRequest req;
+      MqlTradeResult  res;
+      ZeroMemory(req);
+      ZeroMemory(res);
+      req.action = TRADE_ACTION_REMOVE;
+      req.order  = ticket;
+      bool ok = OrderSend(req, res);
+      return (ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED));
+   }
+
+   bool ModifySL(double sl)
+   {
+      if(!PositionSelectByTicket(m_trade.position_ticket)) return false;
+      MqlTradeRequest req;
+      MqlTradeResult  res;
+      ZeroMemory(req);
+      ZeroMemory(res);
+      req.action   = TRADE_ACTION_SLTP;
+      req.symbol   = _Symbol;
+      req.position = m_trade.position_ticket;
+      req.sl       = NormalizeDouble(sl, _Digits);
+      req.tp       = PositionGetDouble(POSITION_TP);
+      req.magic    = (ulong)m_cfg.magic;
+
+      bool ok = OrderSend(req, res);
+      return (ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED));
+   }
+
+   bool CloseVolume(double volume, string comment)
+   {
+      if(!PositionSelectByTicket(m_trade.position_ticket)) return false;
+
+      ENUM_POSITION_TYPE ptype = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+      double pos_lots = PositionGetDouble(POSITION_VOLUME);
+      volume = NormalizeVolume(MathMin(volume, pos_lots));
+      if(volume <= 0.0) return false;
+
+      MqlTick tick;
+      if(!SymbolInfoTick(_Symbol, tick)) return false;
+
+      ENUM_ORDER_TYPE_FILLING fills[2] = {ORDER_FILLING_IOC, ORDER_FILLING_FOK};
+      for(int i = 0; i < 2; i++)
+      {
+         MqlTradeRequest req;
+         MqlTradeResult  res;
+         ZeroMemory(req);
+         ZeroMemory(res);
+
+         req.action       = TRADE_ACTION_DEAL;
+         req.symbol       = _Symbol;
+         req.position     = m_trade.position_ticket;
+         req.volume       = volume;
+         req.type         = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+         req.price        = (ptype == POSITION_TYPE_BUY) ? tick.bid : tick.ask;
+         req.deviation    = 20;
+         req.magic        = (ulong)m_cfg.magic;
+         req.comment      = comment;
+         req.type_time    = ORDER_TIME_GTC;
+         req.type_filling = fills[i];
+
+         bool ok = OrderSend(req, res);
+         if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED))
+            return true;
+
+         if(res.retcode == TRADE_RETCODE_INVALID_FILL)
+            continue;
+
+         m_last_error = "close " + IntegerToString((long)res.retcode) + ": " + res.comment;
+         return false;
+      }
+      return false;
+   }
+
+   //------------------------------------------------------------------
+   // indicators / market helpers
+   //------------------------------------------------------------------
+   double BufferValue(int handle, int shift)
+   {
+      double b[];
+      ArraySetAsSeries(b, true);
+      if(handle == INVALID_HANDLE) return 0.0;
+      if(CopyBuffer(handle, 0, shift, 1, b) != 1) return 0.0;
+      return b[0];
+   }
+
+   void UpdateIndicators()
+   {
+      m_atr = BufferValue(m_atr_handle, 1);
+      m_atr_pips = (m_pip > 0.0) ? (m_atr / m_pip) : 0.0;
+   }
+
+   void RecreateIndicators()
+   {
+      if(m_atr_handle      != INVALID_HANDLE) IndicatorRelease(m_atr_handle);
+      if(m_ema_fast_handle != INVALID_HANDLE) IndicatorRelease(m_ema_fast_handle);
+      if(m_ema_slow_handle != INVALID_HANDLE) IndicatorRelease(m_ema_slow_handle);
+
+      m_atr_handle      = iATR(_Symbol, PERIOD_M1, (m_cfg.atr_period > 0 ? m_cfg.atr_period : 14));
+      m_ema_fast_handle = iMA(_Symbol, PERIOD_M1, m_cfg.ema_fast, 0, MODE_EMA, PRICE_CLOSE);
+      m_ema_slow_handle = iMA(_Symbol, PERIOD_M1, m_cfg.ema_slow, 0, MODE_EMA, PRICE_CLOSE);
+   }
+
+   double Bid() { return SymbolInfoDouble(_Symbol, SYMBOL_BID); }
+   double Ask() { return SymbolInfoDouble(_Symbol, SYMBOL_ASK); }
+
+   double MinStopDistance()
+   {
+      long pts = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+      return (double)pts * _Point;
+   }
+
+   double NormalizeVolume(double v)
+   {
+      double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+      double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+      double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+      if(step <= 0.0) step = 0.01;
+      v = MathMax(vmin, MathMin(vmax, v));
+      v = MathFloor(v / step + 0.0000001) * step;
+      return NormalizeDouble(v, 3);
+   }
+
+   //------------------------------------------------------------------
+   // restart
+   //------------------------------------------------------------------
+   void Rehydrate()
+   {
+      int found = 0;
+      for(int i = OrdersTotal() - 1; i >= 0 && found < 2; i--)
+      {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || !OrderSelect(t)) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+         if((long)OrderGetInteger(ORDER_MAGIC) != m_cfg.magic) continue;
+
+         ENUM_ORDER_TYPE ot = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+         if(ot != ORDER_TYPE_BUY_STOP && ot != ORDER_TYPE_SELL_STOP) continue;
+
+         m_legs[found].ticket = t;
+         m_legs[found].type   = ot;
+         m_legs[found].price  = OrderGetDouble(ORDER_PRICE_OPEN);
+         m_legs[found].sl     = OrderGetDouble(ORDER_SL);
+         m_legs[found].tp     = OrderGetDouble(ORDER_TP);
+         m_legs[found].lots   = OrderGetDouble(ORDER_VOLUME_CURRENT);
+         m_legs[found].active = true;
+         found++;
+      }
+
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || !PositionSelectByTicket(t)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         if((long)PositionGetInteger(POSITION_MAGIC) != m_cfg.magic) continue;
+         AdoptPosition(t);
+         m_pending_since = TimeCurrent();
+         return;
+      }
+
+      if(found > 0)
+      {
+         m_state         = OCO_PENDING;
+         m_pending_since = TimeCurrent();
+      }
+      else
+      {
+         m_state = m_enabled ? OCO_WAITING : OCO_DISARMED;
+      }
+   }
+
+   //------------------------------------------------------------------
+   // CSV
+   //------------------------------------------------------------------
+   void OpenCsv()
+   {
+      m_csv = FileOpen("oco_trades.csv",
+                       FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON, ',');
+      if(m_csv == INVALID_HANDLE)
+         m_csv = FileOpen("oco_trades.csv",
+                          FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON, ',');
+
+      if(m_csv == INVALID_HANDLE) return;
+
+      FileSeek(m_csv, 0, SEEK_END);
+      if(FileTell(m_csv) == 0)
+         FileWrite(m_csv, "ticket", "direction", "entry", "initial_sl", "final_sl",
+                   "peak", "exit_price", "reason", "lots", "profit",
+                   "opened_at", "closed_at", "bars_held");
+      FileFlush(m_csv);
+   }
+
+   void WriteCsv(const OcoClosedRecord &r)
+   {
+      if(m_csv == INVALID_HANDLE) return;
+      FileWrite(m_csv,
+                (long)r.ticket, r.direction, r.entry, r.initial_sl, r.final_sl,
+                r.peak, r.exit_price, r.reason, r.lots, r.profit,
+                TimeToString(r.opened_at,  TIME_DATE|TIME_SECONDS),
+                TimeToString(r.closed_at,  TIME_DATE|TIME_SECONDS),
+                r.bars_held);
+      FileFlush(m_csv);
+   }
+
+   void AppendClosed(const OcoClosedRecord &rec)
+   {
+      int n = ArraySize(m_closed);
+      if(n >= 200)
+      {
+         for(int i = 1; i < n; i++)
+            m_closed[i - 1] = m_closed[i];
+         m_closed[n - 1] = rec;
+         return;
+      }
+      ArrayResize(m_closed, n + 1);
+      m_closed[n] = rec;
+   }
+
+   //------------------------------------------------------------------
+   // JSON helpers
+   //------------------------------------------------------------------
+   string TradeJson()
+   {
+      if(!m_trade.active) return "null";
+
+      double cur = 0.0;
+      if(PositionSelectByTicket(m_trade.position_ticket))
+         cur = PositionGetDouble(POSITION_PRICE_CURRENT);
+
+      string s = "{";
+      s += JInt("ticket", (long)m_trade.position_ticket) + ",";
+      s += JStr("direction", (m_trade.type == POSITION_TYPE_BUY) ? "BUY" : "SELL") + ",";
+      s += JNum("entry", m_trade.entry, _Digits) + ",";
+      s += JNum("initial_sl", m_trade.initial_sl, _Digits) + ",";
+      s += JNum("current_sl", m_trade.current_sl, _Digits) + ",";
+      s += JNum("peak", m_trade.peak, _Digits) + ",";
+      s += JNum("lowest", m_trade.lowest, _Digits) + ",";
+      s += JNum("lots", m_trade.lots, 2) + ",";
+      s += JNum("current_price", cur, _Digits) + ",";
+      s += JBool("partial_done", m_trade.partial_done) + ",";
+      s += JInt("bars_since_peak", m_trade.bars_since_peak) + ",";
+      s += JStr("opened_at", TimeToString(m_trade.opened_at, TIME_DATE|TIME_SECONDS));
+      s += "}";
+      return s;
+   }
+
+   string OrderTypeText(ENUM_ORDER_TYPE t)
+   {
+      if(t == ORDER_TYPE_BUY_STOP)  return "BUY_STOP";
+      if(t == ORDER_TYPE_SELL_STOP) return "SELL_STOP";
+      if(t == ORDER_TYPE_BUY_LIMIT) return "BUY_LIMIT";
+      if(t == ORDER_TYPE_SELL_LIMIT)return "SELL_LIMIT";
+      if(t == ORDER_TYPE_BUY)       return "BUY";
+      if(t == ORDER_TYPE_SELL)      return "SELL";
+      return "UNKNOWN";
+   }
+
+   string JsonField(string json, string key)
+   {
+      string search = "\"" + key + "\"";
+      int pos = StringFind(json, search);
+      if(pos < 0) return "";
+
+      int colon = StringFind(json, ":", pos + StringLen(search));
+      if(colon < 0) return "";
+
+      int val_start = colon + 1;
+      while(val_start < StringLen(json) &&
+            (StringGetCharacter(json, val_start) == ' ' ||
+             StringGetCharacter(json, val_start) == '\t'))
+         val_start++;
+
+      if(StringGetCharacter(json, val_start) == '"')
+      {
+         val_start++;
+         int end = val_start;
+         while(end < StringLen(json))
+         {
+            ushort c = StringGetCharacter(json, end);
+            if(c == '"' && (end == 0 || StringGetCharacter(json, end - 1) != '\\'))
+               break;
+            end++;
+         }
+         return StringSubstr(json, val_start, end - val_start);
+      }
+
+      int end = val_start;
+      while(end < StringLen(json))
+      {
+         ushort c = StringGetCharacter(json, end);
+         if(c == ',' || c == '}' || c == ' ' || c == '\r' || c == '\n')
+            break;
+         end++;
+      }
+      return StringSubstr(json, val_start, end - val_start);
+   }
+
+   bool JsonBoolValue(string v)
+   {
+      StringToLower(v);
+      return (v == "true" || v == "1");
+   }
+
+   string JStr(string k, string v)
+   {
+      StringReplace(v, "\\", "\\\\");
+      StringReplace(v, "\"", "\\\"");
+      return "\"" + k + "\":\"" + v + "\"";
+   }
+
+   string JNum(string k, double v, int d)
+   {
+      return "\"" + k + "\":" + DoubleToString(v, d);
+   }
+
+   string JInt(string k, long v)
+   {
+      return "\"" + k + "\":" + IntegerToString(v);
+   }
+
+   string JBool(string k, bool v)
+   {
+      return "\"" + k + "\":" + (v ? "true" : "false");
+   }
+};
+
+#endif // __OCO_STRATEGY_MQH__

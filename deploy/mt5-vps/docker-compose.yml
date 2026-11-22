@@ -1,0 +1,33 @@
+# MT5 VPS deployment (EA runs on the host, control service in Docker)
+#
+# The strategy itself is the MQL5 EA in the terminal. This compose file only
+# runs the control/telemetry service. On hosts without Docker, run
+# services/oco-control/main.py under systemd instead.
+
+services:
+  oco-control:
+    build:
+      context: ../..
+      dockerfile: services/oco-control/Dockerfile
+    image: rohithuge/mt5-oco-control:latest
+    container_name: mt5-oco-control
+    restart: unless-stopped
+    env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      EA_URL: http://host.docker.internal:8002
+      OCO_DB_PATH: /data/oco.db
+      OCO_CONTROL_BIND: 0.0.0.0
+      OCO_CONTROL_PORT: "8090"
+      OCO_API_TOKEN: ${OCO_API_TOKEN}
+      POLL_INTERVAL: ${POLL_INTERVAL:-2.0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - oco-control-data:/data
+    ports:
+      # Bind on the host's Tailscale IP only, never 0.0.0.0.
+      - "${OCO_CONTROL_BIND_IP:-127.0.0.1}:8090:8090"
+
+volumes:
+  oco-control-data:

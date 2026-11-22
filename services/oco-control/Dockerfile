@@ -1,10 +1,10 @@
 FROM python:3.12-slim
 WORKDIR /app
 
-COPY services/strategy-oco/requirements.txt .
+COPY services/oco-control/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY shared/ /app/shared/
-COPY services/strategy-oco/main.py .
+COPY services/oco-control/ .
 
+ENV PYTHONPATH=/app
 CMD ["python", "main.py"]

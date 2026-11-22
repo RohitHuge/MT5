@@ -7,6 +7,7 @@ import {
   FlaskConical,
   History,
   Radio,
+  Activity,
   ChevronDown,
   ChevronRight,
 } from 'lucide-react'
@@ -24,6 +25,7 @@ const FALLBACK_STRATEGIES = [
 const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },
   { to: '/live', label: 'Live Trading', icon: LineChart },
+  { to: '/oco', label: 'OCO Live', icon: Activity },
   { to: '/shadow', label: 'Shadow', icon: FlaskConical },
   { to: '/backtest', label: 'Backtest', icon: History },
   { to: '/signals', label: 'Signals', icon: Radio },
@@ -65,7 +67,7 @@ export function Layout() {
       <div className="flex flex-1">
         <aside className="w-52 shrink-0 border-r border-border bg-[#141721] p-3">
           <nav className="flex flex-col gap-1">
-            {NAV.slice(0, 2).map(({ to, label, icon: Icon }) => (
+            {NAV.slice(0, 3).map(({ to, label, icon: Icon }) => (
               <NavLink
                 key={to}
                 to={to}
@@ -106,7 +108,7 @@ export function Layout() {
               </div>
             )}
 
-            {NAV.slice(2).map(({ to, label, icon: Icon }) => (
+            {NAV.slice(3).map(({ to, label, icon: Icon }) => (
               <NavLink
                 key={to}
                 to={to}

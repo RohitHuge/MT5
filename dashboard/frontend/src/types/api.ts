@@ -360,3 +360,96 @@ export interface SignalEvent {
 }
 
 export type SignalConnectionStatus = 'connecting' | 'connected' | 'disconnected'
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OCO live control (proxied from the MT5 VPS over Tailscale)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface OcoLeg {
+  ticket: number
+  type: string
+  price: number
+  sl: number
+  tp: number
+  lots: number
+}
+
+export interface OcoLiveTrade {
+  ticket: number
+  direction: string
+  entry: number
+  initial_sl: number
+  current_sl: number
+  peak: number
+  lowest: number
+  lots: number
+  current_price: number
+  partial_done: boolean
+  bars_since_peak: number
+  opened_at: string
+}
+
+export interface OcoState {
+  enabled: boolean
+  state: string
+  symbol: string
+  group: string
+  magic: number
+  tester: number
+  legs: OcoLeg[]
+  trade: OcoLiveTrade | null
+  cooldown_until: string
+  atr_pips: number
+  last_error: string
+}
+
+export interface OcoStateResponse {
+  ea_live: boolean
+  stale?: boolean
+  error?: string
+  state: OcoState | null
+  updated_at: string | null
+}
+
+export type OcoConfigValue = number | boolean | string
+export type OcoConfig = Record<string, OcoConfigValue>
+
+export interface OcoConfigResponse {
+  config: OcoConfig | null
+  updated_at?: string
+  stale?: boolean
+  error?: string
+}
+
+export interface OcoTradeRow {
+  ticket: number
+  direction: string
+  entry: number
+  initial_sl: number
+  final_sl: number
+  peak: number
+  exit_price: number
+  reason: string
+  lots: number
+  profit: number
+  opened_at: string
+  closed_at: string
+  bars_held: number
+}
+
+export interface OcoTradeList {
+  trades: OcoTradeRow[]
+}
+
+export interface OcoEvent {
+  id: number
+  ts: string
+  level: string
+  type: string
+  payload: string
+}
+
+export interface OcoEventList {
+  events: OcoEvent[]
+}
+

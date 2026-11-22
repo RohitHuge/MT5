@@ -1,0 +1,16 @@
+[Unit]
+Description=OCO control/telemetry
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/oco-control
+EnvironmentFile=/etc/oco-control.env
+ExecStart=/opt/oco-control/venv/bin/python main.py
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

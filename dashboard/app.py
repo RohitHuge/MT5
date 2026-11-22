@@ -79,6 +79,10 @@ FRONTEND_DIST = Path(__file__).parent / "frontend" / "dist"
 
 MT5_BRIDGE_URL = os.getenv("MT5_BRIDGE_URL", "http://host.docker.internal:8000")
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
+BACKTEST_RUNNER_URL = os.getenv("BACKTEST_RUNNER_URL", "").rstrip("/")
+BACKTEST_API_TOKEN = os.getenv("BACKTEST_API_TOKEN", "")
+OCO_CONTROL_URL = os.getenv("OCO_CONTROL_URL", "").rstrip("/")
+OCO_API_TOKEN = os.getenv("OCO_API_TOKEN", "")
 
 # Display names for strategies seeded into DB on startup.
 # Adding a new strategy: add one entry here + a docker-compose service named
@@ -737,6 +741,95 @@ async def api_close(ticket: int):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# OCO control proxy (MT5 VPS, reached over Tailscale)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _oco_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {OCO_API_TOKEN}"} if OCO_API_TOKEN else {}
+
+
+def _oco_call(method: str, path: str, body: Any = None, timeout: float = 10.0) -> Any:
+    if not OCO_CONTROL_URL:
+        raise RuntimeError("OCO_CONTROL_URL is not configured")
+    resp = requests.request(
+        method,
+        f"{OCO_CONTROL_URL}{path}",
+        json=body,
+        headers=_oco_headers(),
+        timeout=timeout,
+    )
+    if resp.status_code >= 400:
+        detail: Any = resp.text
+        with contextlib.suppress(Exception):
+            payload = resp.json()
+            detail = payload.get("detail") or payload.get("error") or detail
+        raise RuntimeError(f"OCO service {resp.status_code}: {detail}")
+    if not resp.content:
+        return None
+    with contextlib.suppress(Exception):
+        return resp.json()
+    return {"ok": True}
+
+
+def _oco_proxy(method: str, path: str, body: Any = None, timeout: float = 10.0):
+    try:
+        return _oco_call(method, path, body, timeout)
+    except Exception as exc:
+        log.warning("OCO proxy %s %s failed: %s", method, path, exc)
+        return JSONResponse(status_code=503, content={"ok": False, "error": str(exc)})
+
+
+@app.get("/api/oco/health")
+def api_oco_health():
+    return _oco_proxy("GET", "/health", timeout=5.0)
+
+
+@app.get("/api/oco/state")
+def api_oco_state():
+    return _oco_proxy("GET", "/state", timeout=8.0)
+
+
+@app.get("/api/oco/config")
+def api_oco_config():
+    return _oco_proxy("GET", "/config", timeout=10.0)
+
+
+@app.post("/api/oco/config")
+def api_oco_config_update(body: dict):
+    return _oco_proxy("POST", "/config", body, timeout=15.0)
+
+
+@app.post("/api/oco/control/enable")
+def api_oco_enable():
+    return _oco_proxy("POST", "/control/enable", timeout=15.0)
+
+
+@app.post("/api/oco/control/disable")
+def api_oco_disable():
+    return _oco_proxy("POST", "/control/disable", timeout=15.0)
+
+
+@app.get("/api/oco/trades")
+def api_oco_trades(limit: int = 100, offset: int = 0):
+    return _oco_proxy("GET", f"/trades?limit={int(limit)}&offset={int(offset)}", timeout=10.0)
+
+
+@app.get("/api/oco/events")
+def api_oco_events(limit: int = 100):
+    return _oco_proxy("GET", f"/events?limit={int(limit)}", timeout=10.0)
+
+
+@app.get("/api/oco/orders")
+def api_oco_orders():
+    return _oco_proxy("GET", "/orders", timeout=10.0)
+
+
+@app.get("/api/oco/positions")
+def api_oco_positions():
+    return _oco_proxy("GET", "/positions", timeout=10.0)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Backtesting
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -798,43 +891,69 @@ def _compute_backtest_metrics(trades: list[dict]) -> dict:
 async def backtest_run(body: BacktestRequest):
     """Run a backtest on the matching strategy service and persist the result.
 
-    Strategy service URL is derived by convention: http://strategy-{name}:8080.
-    Adding a new strategy requires only a docker-compose service named
-    "strategy-{name}" — no code change here.
+    Most strategies use the convention http://strategy-{name}:8080. OCO runs
+    inside the MT5 terminal, so its backtests go to BACKTEST_RUNNER_URL (the
+    MT5-side tester orchestrator) instead of a Docker strategy container.
     """
     if not body.strategy or "/" in body.strategy:
         return JSONResponse(
             status_code=400,
             content={"error": f"invalid strategy name {body.strategy!r}", "ok": False},
         )
-    base_url = f"http://strategy-{body.strategy}:8080"
 
-    candles = _fetch_bulk_candles(body.symbol, body.timeframe, body.from_date, body.to_date)
-    if not candles:
-        return {
-            "error": "no candles available for the requested range (bridge offline or empty range)",
-            "ok": False,
-            "bridge_live": False,
-            "strategy": body.strategy,
+    is_oco = body.strategy == "oco-dual-stop"
+    candles: list[dict] = []
+
+    if is_oco:
+        if not BACKTEST_RUNNER_URL:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "OCO backtests are served by the MT5 tester; set BACKTEST_RUNNER_URL",
+                    "ok": False,
+                    "strategy": body.strategy,
+                    "trade_log": [],
+                },
+            )
+        base_url = BACKTEST_RUNNER_URL
+        request_body = {
             "symbol": body.symbol,
             "timeframe": body.timeframe,
             "from_date": body.from_date,
             "to_date": body.to_date,
-            "trade_log": [],
+            "params": body.params,
         }
+    else:
+        base_url = f"http://strategy-{body.strategy}:8080"
+        candles = _fetch_bulk_candles(body.symbol, body.timeframe, body.from_date, body.to_date)
+        if not candles:
+            return {
+                "error": "no candles available for the requested range (bridge offline or empty range)",
+                "ok": False,
+                "bridge_live": False,
+                "strategy": body.strategy,
+                "symbol": body.symbol,
+                "timeframe": body.timeframe,
+                "from_date": body.from_date,
+                "to_date": body.to_date,
+                "trade_log": [],
+            }
+        request_body = {"candles": candles, "params": body.params}
 
+    headers = {"Authorization": f"Bearer {BACKTEST_API_TOKEN}"} if BACKTEST_API_TOKEN else {}
     try:
         resp = requests.post(
             f"{base_url.rstrip('/')}/backtest",
-            json={"candles": candles, "params": body.params},
-            timeout=180.0,
+            json=request_body,
+            headers=headers,
+            timeout=300.0,
         )
         resp.raise_for_status()
         payload = resp.json()
     except Exception as exc:
         log.warning("Backtest call to %s failed: %s", base_url, exc)
         return {
-            "error": f"strategy service unreachable: {exc}",
+            "error": f"backtest service unreachable: {exc}",
             "ok": False,
             "strategy": body.strategy,
             "symbol": body.symbol,
@@ -844,6 +963,10 @@ async def backtest_run(body: BacktestRequest):
             "candles_used": len(candles),
             "trade_log": [],
         }
+
+    candles_used = payload.get("candles_used") if isinstance(payload, dict) else None
+    if candles_used is None:
+        candles_used = len(candles)
 
     trades = payload.get("trades") if isinstance(payload, dict) else payload
     if not isinstance(trades, list):
@@ -855,7 +978,7 @@ async def backtest_run(body: BacktestRequest):
             "strategy": body.strategy,
             "symbol": body.symbol,
             "timeframe": body.timeframe,
-            "candles_used": len(candles),
+            "candles_used": candles_used,
             "trade_log": trades,
         }
 
@@ -879,7 +1002,7 @@ async def backtest_run(body: BacktestRequest):
         "timeframe": body.timeframe,
         "from_date": body.from_date,
         "to_date": body.to_date,
-        "candles_used": len(candles),
+        "candles_used": candles_used,
         "metrics": metrics,
         **metrics,
         "trade_log": trades,

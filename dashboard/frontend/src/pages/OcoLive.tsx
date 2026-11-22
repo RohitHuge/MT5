@@ -1,0 +1,434 @@
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { clsx } from 'clsx'
+import { Power, PowerOff, RefreshCw, Save } from 'lucide-react'
+import { EmptyState, ErrorState, LoadingState, Section } from '../components/StateViews'
+import { getJson, postJson } from '../lib/api'
+import { errorMessage } from '../lib/errors'
+import { formatDateTime, pnlTone, signedMoney, toNumber } from '../lib/format'
+import type {
+  OcoConfig,
+  OcoConfigResponse,
+  OcoEventList,
+  OcoStateResponse,
+  OcoTradeList,
+} from '../types/api'
+
+const SESSION_OPTIONS = [
+  { value: 0, label: 'All sessions' },
+  { value: 1, label: 'London + NY' },
+  { value: 2, label: 'NY only' },
+  { value: 3, label: 'London only' },
+  { value: 4, label: 'Off (no new cycles)' },
+]
+
+const REFERENCE_OPTIONS = [
+  { value: 0, label: 'Last close' },
+  { value: 1, label: 'Midpoint' },
+  { value: 2, label: 'VWAP approx' },
+  { value: 3, label: 'Previous bar mid' },
+]
+
+type FieldKind = 'number' | 'bool' | 'session' | 'reference'
+
+const CONFIG_FIELDS: { key: string; label: string; step?: string; kind?: FieldKind }[] = [
+  { key: 'lots', label: 'Lot size', step: '0.01' },
+  { key: 'distance_pips', label: 'Stop distance (pips)', step: '1' },
+  { key: 'initial_sl_pips', label: 'Initial SL (pips)', step: '1' },
+  { key: 'trail_activation_pips', label: 'Trail activation (pips)', step: '1' },
+  { key: 'trail_distance_pips', label: 'Trail distance (pips)', step: '1' },
+  { key: 'trail_step_pips', label: 'Trail step (pips)', step: '1' },
+  { key: 'use_atr_trail', label: 'ATR trail', kind: 'bool' },
+  { key: 'trail_atr_multiplier', label: 'ATR multiplier', step: '0.1' },
+  { key: 'hard_tp_pips', label: 'Hard TP (0 = off)', step: '1' },
+  { key: 'partial_tp_pips', label: 'Partial TP (0 = off)', step: '1' },
+  { key: 'partial_close_pct', label: 'Partial close %', step: '1' },
+  { key: 'max_holding_bars', label: 'Max holding (bars)', step: '1' },
+  { key: 'cooldown_bars', label: 'Cooldown (bars)', step: '1' },
+  { key: 'session_filter', label: 'Session filter', kind: 'session' },
+  { key: 'reference_method', label: 'Reference price', kind: 'reference' },
+  { key: 'trend_filter', label: 'EMA trend filter', kind: 'bool' },
+  { key: 'min_atr_pips', label: 'Min ATR (0 = off)', step: '1' },
+  { key: 'max_spread_points', label: 'Max spread (0 = off)', step: '1' },
+]
+
+const inputClass =
+  'w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors focus:border-accent/60'
+
+function stateTone(state: string | undefined): string {
+  if (state === 'ACTIVE') return 'text-pos'
+  if (state === 'PENDING' || state === 'WAITING') return 'text-accent'
+  if (state === 'ERROR') return 'text-neg'
+  return 'text-muted'
+}
+
+function Stat({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="rounded-md border border-border bg-bg px-3 py-2">
+      <div className="text-[10px] tracking-wide text-muted uppercase">{label}</div>
+      <div className={clsx('mt-0.5 text-sm font-medium tabular-nums', tone ?? 'text-slate-200')}>
+        {value}
+      </div>
+    </div>
+  )
+}
+
+export function OcoLive() {
+  const queryClient = useQueryClient()
+  const [config, setConfig] = useState<OcoConfig | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const stateQuery = useQuery({
+    queryKey: ['oco-state'],
+    queryFn: () => getJson<OcoStateResponse>('/api/oco/state'),
+    refetchInterval: 2_000,
+    retry: false,
+  })
+
+  const configQuery = useQuery({
+    queryKey: ['oco-config'],
+    queryFn: () => getJson<OcoConfigResponse>('/api/oco/config'),
+    retry: false,
+  })
+
+  const tradesQuery = useQuery({
+    queryKey: ['oco-trades'],
+    queryFn: () => getJson<OcoTradeList>('/api/oco/trades?limit=50'),
+    refetchInterval: 5_000,
+    retry: false,
+  })
+
+  const eventsQuery = useQuery({
+    queryKey: ['oco-events'],
+    queryFn: () => getJson<OcoEventList>('/api/oco/events?limit=30'),
+    refetchInterval: 5_000,
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (configQuery.data?.config) setConfig(configQuery.data.config)
+  }, [configQuery.data])
+
+  const control = useMutation({
+    mutationFn: (on: boolean) =>
+      postJson<Record<string, unknown>>(`/api/oco/control/${on ? 'enable' : 'disable'}`, {}),
+    onSuccess: () => {
+      setNotice(null)
+      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+      void queryClient.invalidateQueries({ queryKey: ['oco-events'] })
+    },
+  })
+
+  const saveConfig = useMutation({
+    mutationFn: (payload: OcoConfig) =>
+      postJson<Record<string, unknown>>('/api/oco/config', { ...payload, force: true }),
+    onSuccess: (result) => {
+      setNotice(result?.ok ? 'Configuration saved' : String(result?.error ?? 'Save failed'))
+      void queryClient.invalidateQueries({ queryKey: ['oco-config'] })
+      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+    },
+  })
+
+  const state = stateQuery.data?.state ?? null
+  const trades = tradesQuery.data?.trades ?? []
+  const events = eventsQuery.data?.events ?? []
+
+  return (
+    <div className="flex flex-col gap-6">
+      <header className="flex flex-wrap items-end gap-3">
+        <div>
+          <h1 className="text-lg font-semibold">OCO Live</h1>
+          <p className="mt-0.5 text-xs text-muted">
+            The OCO EA runs on the MT5 VPS. This page is a control/telemetry proxy.
+          </p>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void stateQuery.refetch()
+              void tradesQuery.refetch()
+              void eventsQuery.refetch()
+              void configQuery.refetch()
+            }}
+            className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-accent"
+          >
+            <RefreshCw size={13} /> Refresh
+          </button>
+          <button
+            type="button"
+            disabled={control.isPending || state?.enabled === true}
+            onClick={() => control.mutate(true)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-accent/80 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Power size={13} /> Enable
+          </button>
+          <button
+            type="button"
+            disabled={control.isPending || state?.enabled === false}
+            onClick={() => control.mutate(false)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-neg/50 hover:text-neg disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <PowerOff size={13} /> Disable
+          </button>
+        </div>
+      </header>
+
+      {stateQuery.isLoading && <LoadingState label="Loading OCO state…" rows={2} />}
+      {stateQuery.isError && (
+        <ErrorState
+          message={errorMessage(stateQuery.error, 'Could not reach the OCO control service')}
+          onRetry={() => void stateQuery.refetch()}
+        />
+      )}
+      {notice && (
+        <div className="rounded-md border border-border bg-surface px-3 py-2 text-xs text-muted">
+          {notice}
+        </div>
+      )}
+
+      {stateQuery.isSuccess && (
+        <>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <Stat label="State" value={state?.state ?? '—'} tone={stateTone(state?.state)} />
+            <Stat label="Enabled" value={state?.enabled ? 'yes' : 'no'} />
+            <Stat label="EA live" value={stateQuery.data?.ea_live ? 'yes' : 'no'} />
+            <Stat label="Group" value={state?.group || '—'} />
+            <Stat label="Magic" value={String(state?.magic ?? '—')} />
+            <Stat label="ATR (pips)" value={state ? state.atr_pips.toFixed(2) : '—'} />
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Section title="Pending legs" subtitle="OCO pair currently working">
+              {state && state.legs.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-left text-[10px] tracking-wider text-muted uppercase">
+                        <th className="py-2 pr-3 font-medium">Type</th>
+                        <th className="py-2 pr-3 text-right font-medium">Ticket</th>
+                        <th className="py-2 pr-3 text-right font-medium">Price</th>
+                        <th className="py-2 pr-3 text-right font-medium">SL</th>
+                        <th className="py-2 pr-3 text-right font-medium">TP</th>
+                        <th className="py-2 text-right font-medium">Lots</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {state.legs.map((leg) => (
+                        <tr key={`${leg.ticket}-${leg.type}`} className="border-b border-border/60 last:border-0">
+                          <td className="py-2 pr-3 text-slate-200">{leg.type}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums text-muted">{leg.ticket}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{leg.price.toFixed(2)}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{leg.sl.toFixed(2)}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{leg.tp.toFixed(2)}</td>
+                          <td className="py-2 text-right tabular-nums">{leg.lots.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <EmptyState title="No pending legs" hint="The strategy is waiting for a cycle." />
+              )}
+            </Section>
+
+            <Section title="Active trade" subtitle="Trailing stop state">
+              {state?.trade ? (
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                  <Stat
+                    label="Direction"
+                    value={state.trade.direction}
+                    tone={state.trade.direction === 'BUY' ? 'text-pos' : 'text-neg'}
+                  />
+                  <Stat label="Entry" value={state.trade.entry.toFixed(2)} />
+                  <Stat label="Current SL" value={state.trade.current_sl.toFixed(2)} />
+                  <Stat label="Peak / Lowest" value={`${state.trade.peak.toFixed(2)} / ${state.trade.lowest.toFixed(2)}`} />
+                  <Stat label="Lots" value={state.trade.lots.toFixed(2)} />
+                  <Stat label="Current price" value={state.trade.current_price.toFixed(2)} />
+                  <Stat label="Partial" value={state.trade.partial_done ? 'done' : 'pending'} />
+                  <Stat label="Bars since peak" value={String(state.trade.bars_since_peak)} />
+                  <Stat label="Opened" value={formatDateTime(state.trade.opened_at)} />
+                </div>
+              ) : (
+                <EmptyState title="No active trade" hint="A pending leg becomes active when price breaks out." />
+              )}
+            </Section>
+          </div>
+
+          {state?.last_error && (
+            <div className="rounded-md border border-neg/40 bg-neg/10 px-3 py-2 text-xs text-neg">
+              {state.last_error}
+            </div>
+          )}
+        </>
+      )}
+
+      <Section
+        title="Configuration"
+        subtitle="Changes are sent to the EA and persisted. force=true is used, so changes apply even mid-cycle."
+        actions={
+          <button
+            type="button"
+            disabled={!config || saveConfig.isPending}
+            onClick={() => config && saveConfig.mutate(config)}
+            className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+          >
+            <Save size={13} /> {saveConfig.isPending ? 'Saving…' : 'Save config'}
+          </button>
+        }
+      >
+        {configQuery.isLoading && <LoadingState label="Loading config…" rows={2} />}
+        {configQuery.isError && (
+          <ErrorState
+            message={errorMessage(configQuery.error, 'Could not load OCO config')}
+            onRetry={() => void configQuery.refetch()}
+          />
+        )}
+        {config && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {CONFIG_FIELDS.map((field) => {
+              const raw = config[field.key]
+              if (field.kind === 'bool') {
+                return (
+                  <label key={field.key} className="flex items-center gap-2 rounded-md border border-border bg-bg px-2.5 py-2 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(raw)}
+                      onChange={(event) =>
+                        setConfig((prev) => (prev ? { ...prev, [field.key]: event.target.checked } : prev))
+                      }
+                    />
+                    {field.label}
+                  </label>
+                )
+              }
+              if (field.kind === 'session' || field.kind === 'reference') {
+                const options = field.kind === 'session' ? SESSION_OPTIONS : REFERENCE_OPTIONS
+                return (
+                  <label key={field.key} className="flex flex-col gap-1">
+                    <span className="text-[10px] tracking-wide text-muted uppercase">{field.label}</span>
+                    <select
+                      value={Number(raw ?? 0)}
+                      onChange={(event) =>
+                        setConfig((prev) =>
+                          prev ? { ...prev, [field.key]: Number(event.target.value) } : prev,
+                        )
+                      }
+                      className={inputClass}
+                    >
+                      {options.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              }
+              return (
+                <label key={field.key} className="flex flex-col gap-1">
+                  <span className="text-[10px] tracking-wide text-muted uppercase">{field.label}</span>
+                  <input
+                    type="number"
+                    step={field.step ?? '1'}
+                    value={String(raw ?? '')}
+                    onChange={(event) =>
+                      setConfig((prev) =>
+                        prev
+                          ? { ...prev, [field.key]: event.target.value === '' ? 0 : Number(event.target.value) }
+                          : prev,
+                      )
+                    }
+                    className={inputClass}
+                  />
+                </label>
+              )
+            })}
+          </div>
+        )}
+      </Section>
+
+      <Section title="Closed trades" subtitle="Recorded by the control service in SQLite">
+        {tradesQuery.isLoading && <LoadingState label="Loading trades…" rows={2} />}
+        {tradesQuery.isError && (
+          <ErrorState
+            message={errorMessage(tradesQuery.error, 'Could not load OCO trades')}
+            onRetry={() => void tradesQuery.refetch()}
+          />
+        )}
+        {tradesQuery.isSuccess && trades.length === 0 && (
+          <EmptyState title="No closed trades yet" hint="Trades appear here after the strategy closes a position." />
+        )}
+        {trades.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-border text-left text-[10px] tracking-wider text-muted uppercase">
+                  <th className="py-2 pr-3 font-medium">Closed</th>
+                  <th className="py-2 pr-3 font-medium">Dir</th>
+                  <th className="py-2 pr-3 text-right font-medium">Entry</th>
+                  <th className="py-2 pr-3 text-right font-medium">Exit</th>
+                  <th className="py-2 pr-3 text-right font-medium">Final SL</th>
+                  <th className="py-2 pr-3 font-medium">Reason</th>
+                  <th className="py-2 pr-3 text-right font-medium">Lots</th>
+                  <th className="py-2 pr-3 text-right font-medium">P&amp;L</th>
+                  <th className="py-2 text-right font-medium">Bars</th>
+                </tr>
+              </thead>
+              <tbody>
+                {trades.map((trade) => {
+                  const pnl = toNumber(trade.profit)
+                  return (
+                    <tr key={`${trade.ticket}-${trade.closed_at}`} className="border-b border-border/60 last:border-0">
+                      <td className="py-2 pr-3 text-muted">{formatDateTime(trade.closed_at)}</td>
+                      <td className={clsx('py-2 pr-3 font-medium', trade.direction === 'BUY' ? 'text-pos' : 'text-neg')}>
+                        {trade.direction}
+                      </td>
+                      <td className="py-2 pr-3 text-right tabular-nums">{trade.entry.toFixed(2)}</td>
+                      <td className="py-2 pr-3 text-right tabular-nums">{trade.exit_price.toFixed(2)}</td>
+                      <td className="py-2 pr-3 text-right tabular-nums text-muted">{trade.final_sl.toFixed(2)}</td>
+                      <td className="py-2 pr-3 text-muted">{trade.reason}</td>
+                      <td className="py-2 pr-3 text-right tabular-nums">{trade.lots.toFixed(2)}</td>
+                      <td className={clsx('py-2 pr-3 text-right tabular-nums', pnlTone(pnl))}>
+                        {signedMoney(pnl)}
+                      </td>
+                      <td className="py-2 text-right tabular-nums text-muted">{trade.bars_held}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+
+      <Section title="Events" subtitle="State transitions, control calls, and EA errors">
+        {eventsQuery.isLoading && <LoadingState label="Loading events…" rows={2} />}
+        {eventsQuery.isSuccess && events.length === 0 && <EmptyState title="No events yet" />}
+        {events.length > 0 && (
+          <ul className="flex flex-col gap-1.5">
+            {events.map((event) => (
+              <li key={event.id} className="flex flex-wrap items-baseline gap-2 rounded border border-border/60 bg-bg px-2.5 py-1.5 text-xs">
+                <span className="tabular-nums text-muted">{formatDateTime(event.ts)}</span>
+                <span
+                  className={clsx(
+                    'rounded px-1.5 py-0.5 text-[10px] font-medium uppercase',
+                    event.level === 'warn'
+                      ? 'bg-neg/15 text-neg'
+                      : 'bg-accent/15 text-accent',
+                  )}
+                >
+                  {event.level}
+                </span>
+                <span className="font-medium text-slate-200">{event.type}</span>
+                <span className="min-w-0 flex-1 truncate text-muted" title={event.payload}>
+                  {event.payload}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+    </div>
+  )
+}
