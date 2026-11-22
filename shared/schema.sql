@@ -1,6 +1,8 @@
 -- MT5 Platform — PostgreSQL schema
--- Loaded automatically by the postgres container on first start via
--- docker-entrypoint-initdb.d/init.sql (mounted in docker-compose.yml).
+-- Applied automatically by shared/db.py on first connection (idempotent:
+-- CREATE ... IF NOT EXISTS / ON CONFLICT DO NOTHING). The old Postgres
+-- init-mount approach was removed because some orchestrators materialise a
+-- single-file bind as a directory, silently skipping initialization.
 --
 -- All timestamps are TIMESTAMPTZ (stored as UTC, displayed in local tz).
 -- Never store prices as TEXT; use FLOAT for all price/pnl columns.

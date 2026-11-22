@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import psycopg2
@@ -29,6 +31,51 @@ from psycopg2.pool import ThreadedConnectionPool
 log = logging.getLogger(__name__)
 
 _pool: ThreadedConnectionPool | None = None
+_schema_ready = False
+_schema_lock = threading.Lock()
+
+# Arbitrary constant used to serialize schema creation across service containers.
+_SCHEMA_LOCK_KEY = 8427001
+
+
+def _ensure_schema(pool: ThreadedConnectionPool) -> None:
+    """Apply shared/schema.sql once per process.
+
+    The SQL is idempotent (CREATE ... IF NOT EXISTS / ON CONFLICT DO NOTHING).
+    An advisory lock serializes it when several containers start together.
+    This replaces the old Postgres init-script bind mount, which Coolify
+    materialised as an empty directory on some deployments.
+    """
+    global _schema_ready
+    if _schema_ready:
+        return
+
+    with _schema_lock:
+        if _schema_ready:
+            return
+
+        schema_path = Path(__file__).resolve().parent / "schema.sql"
+        if not schema_path.exists():
+            log.warning("schema.sql not found at %s; skipping schema init", schema_path)
+            _schema_ready = True
+            return
+
+        sql = schema_path.read_text(encoding="utf-8")
+        conn = pool.getconn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (_SCHEMA_LOCK_KEY,))
+                cur.execute(sql)
+            conn.commit()
+            log.info("DB schema ensured from %s", schema_path)
+        except Exception:
+            conn.rollback()
+            log.exception("DB schema initialization failed")
+            raise
+        finally:
+            pool.putconn(conn)
+
+        _schema_ready = True
 
 
 def _get_pool() -> ThreadedConnectionPool:
@@ -37,6 +84,7 @@ def _get_pool() -> ThreadedConnectionPool:
         url = os.environ["POSTGRES_URL"]
         _pool = ThreadedConnectionPool(minconn=1, maxconn=10, dsn=url)
         log.info("DB connection pool created (min=1, max=10)")
+    _ensure_schema(_pool)
     return _pool
 
 
