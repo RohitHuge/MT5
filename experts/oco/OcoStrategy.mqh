@@ -229,6 +229,72 @@ public:
    long   Magic()      { return m_cfg.magic; }
    bool   IsEnabled()  { return m_enabled; }
    string LastError()  { return m_last_error; }
+   int    ClosedCount() const { return ArraySize(m_closed); }
+
+   //------------------------------------------------------------------
+   // optimization support (MT5 genetic/complete sweep)
+   //------------------------------------------------------------------
+   double ScoreProfitFactor() const
+   {
+      int n = ArraySize(m_closed);
+      if(n < 1) return 0.0;
+
+      double gw = 0.0, gl = 0.0;
+      for(int i = 0; i < n; i++)
+      {
+         if(m_closed[i].profit > 0.0)      gw += m_closed[i].profit;
+         else if(m_closed[i].profit < 0.0) gl += -m_closed[i].profit;
+      }
+      if(gl <= 0.0) return (gw > 0.0 ? 1000.0 : 0.0);
+      return gw / gl;
+   }
+
+   double ScoreNetPnl() const
+   {
+      double sum = 0.0;
+      for(int i = 0; i < ArraySize(m_closed); i++)
+         sum += m_closed[i].profit;
+      return sum;
+   }
+
+   void AppendOptimizationCsv()
+   {
+      int h = FileOpen("oco_opt.csv",
+                       FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON, ',');
+      if(h == INVALID_HANDLE)
+         h = FileOpen("oco_opt.csv", FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON, ',');
+      if(h == INVALID_HANDLE) return;
+
+      FileSeek(h, 0, SEEK_END);
+      if(FileTell(h) == 0)
+         FileWrite(h, "distance_pips", "trail_activation_pips", "trail_distance_pips",
+                   "initial_sl_pips", "trail_step_pips", "session_filter",
+                   "trades", "profit_factor", "net_pnl", "max_drawdown");
+
+      double equity = 0.0, peak = 0.0, max_dd = 0.0;
+      int n = ArraySize(m_closed);
+      for(int i = 0; i < n; i++)
+      {
+         equity += m_closed[i].profit;
+         if(equity > peak) peak = equity;
+         if(peak - equity > max_dd) max_dd = peak - equity;
+      }
+
+      FileWrite(h,
+                DoubleToString(m_cfg.distance_pips, 2),
+                DoubleToString(m_cfg.trail_activation_pips, 2),
+                DoubleToString(m_cfg.trail_distance_pips, 2),
+                DoubleToString(m_cfg.initial_sl_pips, 2),
+                DoubleToString(m_cfg.trail_step_pips, 2),
+                IntegerToString((int)m_cfg.session_filter),
+                IntegerToString(n),
+                DoubleToString(ScoreProfitFactor(), 4),
+                DoubleToString(ScoreNetPnl(), 2),
+                DoubleToString(max_dd, 2));
+      FileFlush(h);
+      FileClose(h);
+   }
+
 
    string StateJson()
    {

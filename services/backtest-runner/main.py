@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -37,8 +37,12 @@ CSV_PATH          = os.getenv("OCO_CSV_PATH",
                               "/root/.mt5/drive_c/users/root/AppData/Roaming/MetaQuotes/Terminal/Common/Files/oco_trades.csv")
 WORK_DIR          = Path(os.getenv("OCO_WORK_DIR", "/tmp/oco-bt"))
 STOP_LIVE         = os.getenv("STOP_LIVE", "1")
+RESTART_LIVE      = os.getenv("RESTART_LIVE", "1")
 TESTER_TIMEOUT    = int(os.getenv("TESTER_TIMEOUT", "600"))
 TESTER_MODEL      = os.getenv("TESTER_MODEL", "4")
+TESTER_EXPERT     = os.getenv("TESTER_EXPERT", "OCO_Tester")
+WINESERVER_RESET  = os.getenv("WINESERVER_RESET", "1")
+WINEPREFIX        = os.getenv("WINEPREFIX", "/root/.mt5")
 DEFAULT_DEPOSIT   = os.getenv("DEFAULT_DEPOSIT", "1000")
 DEFAULT_LEVERAGE  = os.getenv("DEFAULT_LEVERAGE", "1:100")
 MT5_START_CONFIG  = os.getenv("MT5_START_CONFIG", "")
@@ -126,6 +130,30 @@ def tester_date(value: str) -> str:
     return f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
 
 
+def _as_date(value: str) -> date:
+    text = str(value).strip()
+    m = re.fullmatch(r"(\d{4})[.\-/](\d{2})[.\-/](\d{2})", text)
+    if not m:
+        raise ValueError(f"invalid date {value!r}")
+    return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def tester_range(from_date: str, to_date: str) -> tuple[str, str, str | None]:
+    """Return (FromDate, ToDate, keep_day).
+
+    This MT5 build refuses to start the tester when FromDate == ToDate
+    ("tester didn't start"), so a single-day request is widened to two days
+    and trades are filtered back to the requested day afterwards.
+    """
+    lo = _as_date(from_date)
+    hi = _as_date(to_date)
+
+    if lo == hi:
+        widened = hi + timedelta(days=1)
+        return tester_date(from_date), tester_date(widened.isoformat()), from_date
+    return tester_date(from_date), tester_date(to_date), None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Request model
 # ─────────────────────────────────────────────────────────────────────────────
@@ -144,7 +172,8 @@ class BacktestRequest(BaseModel):
 # Tester orchestration
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _write_tester_files(run_id: str, req: BacktestRequest, mapped: dict[str, str]) -> tuple[Path, Path, str]:
+def _write_tester_files(run_id: str, req: BacktestRequest,
+                        mapped: dict[str, str]) -> tuple[Path, Path, str, str | None]:
     work = WORK_DIR / run_id
     work.mkdir(parents=True, exist_ok=True)
 
@@ -152,14 +181,25 @@ def _write_tester_files(run_id: str, req: BacktestRequest, mapped: dict[str, str
     set_path.write_text("\n".join(f"{k}={v}" for k, v in sorted(mapped.items())) + "\n", encoding="utf-8")
 
     report = f"oco_bt_{run_id}"
+    from_s, to_s, keep_day = tester_range(req.from_date, req.to_date)
+
+    # The tester resolves ExpertParameters relative to MQL5/Profiles/Tester.
+    profiles = Path(MT5_DIR) / "MQL5" / "Profiles" / "Tester"
+    try:
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / set_path.name).write_text(set_path.read_text(encoding="utf-8"),
+                                              encoding="utf-8")
+    except OSError as exc:
+        log.warning("could not install %s into %s: %s", set_path.name, profiles, exc)
+
     ini = "\n".join([
         "[Tester]",
-        "Expert=OCO_Strategy",
+        "Expert=OCO_Tester",
         f"Symbol={req.symbol}",
         f"Period={req.timeframe.upper()}",
         f"Model={TESTER_MODEL}",
-        f"FromDate={tester_date(req.from_date)}",
-        f"ToDate={tester_date(req.to_date)}",
+        f"FromDate={from_s}",
+        f"ToDate={to_s}",
         f"Deposit={req.deposit or DEFAULT_DEPOSIT}",
         f"Leverage={req.leverage or DEFAULT_LEVERAGE}",
         "Optimization=0",
@@ -171,7 +211,7 @@ def _write_tester_files(run_id: str, req: BacktestRequest, mapped: dict[str, str
     ])
     ini_path = work / "tester.ini"
     ini_path.write_text(ini, encoding="utf-8")
-    return ini_path, set_path, report
+    return ini_path, set_path, report, keep_day
 
 
 def _tail(path: str, lines: int = 40) -> str:
@@ -190,12 +230,19 @@ def _run_tester(ini_path: Path, set_path: Path, report: str) -> tuple[int, str, 
         "REPORT": report,
         "TIMEOUT": str(TESTER_TIMEOUT),
         "STOP_LIVE": STOP_LIVE,
-        "RESTART_LIVE": "1",
+        "RESTART_LIVE": RESTART_LIVE,
     })
     if MT5_START_INI:
         env["MT5_START_INI"] = MT5_START_INI
     elif MT5_START_CONFIG:
         env["MT5_START_CONFIG"] = MT5_START_CONFIG
+
+    # The tester wedges ("tester didn't start") if a previous run aborted,
+    # so every pass starts from a clean Wine state.
+    if WINESERVER_RESET != "0":
+        subprocess.run(["wineserver", "-k"], env=env, capture_output=True, timeout=60)
+        time.sleep(3)
+        subprocess.run(["pkill", "-9", "-f", "metatester64"], capture_output=True)
 
     try:
         proc = subprocess.run(
@@ -227,14 +274,21 @@ def _num(value: Any) -> float | None:
         return None
 
 
-def _read_trades() -> list[dict[str, Any]]:
+def _read_trades(keep_day: str | None = None) -> list[dict[str, Any]]:
     path = Path(CSV_PATH)
     if not path.exists():
         return []
 
+    keep = None
+    if keep_day:
+        keep = _as_date(keep_day).isoformat()
+
     trades: list[dict[str, Any]] = []
     with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
+            opened = (row.get("opened_at") or "").strip()
+            if keep and not opened.startswith(keep.replace("-", ".")):
+                continue
             profit = _num(row.get("profit")) or 0.0
             trades.append({
                 "ticket": int(_num(row.get("ticket")) or 0),
@@ -310,7 +364,7 @@ def run_backtest(req: BacktestRequest) -> dict[str, Any]:
 
     try:
         mapped = map_params(req.params)
-        ini_path, set_path, report = _write_tester_files(run_id, req, mapped)
+        ini_path, set_path, report, keep_day = _write_tester_files(run_id, req, mapped)
     except Exception as exc:
         return {"ok": False, "error": f"invalid request: {exc}", "trades": []}
 
@@ -331,7 +385,7 @@ def run_backtest(req: BacktestRequest) -> dict[str, Any]:
             "trades": [],
         }
 
-    trades = _read_trades()
+    trades = _read_trades(keep_day)
     metrics = compute_metrics(trades)
 
     return {
@@ -377,6 +431,7 @@ def health() -> dict[str, Any]:
         "csv_path": CSV_PATH,
         "mt5_dir": MT5_DIR,
         "stop_live": STOP_LIVE,
+        "restart_live": RESTART_LIVE,
         "start_config": MT5_START_CONFIG or None,
         "start_ini": MT5_START_INI or None,
     }

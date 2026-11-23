@@ -60,6 +60,9 @@ input int              InpEmaSlow            = 21;
 input double           InpMinAtrPips         = 0.0;
 input int              InpMaxSpreadPoints    = 0;
 
+//--- optimization (tester only) -------------------------------------
+input int              MinTradesPerPass      = 20;      // Reject passes with fewer trades
+
 COcoStrategy  g_strategy;
 CBridgeServer g_server;
 StrategyConfig g_config;
@@ -144,6 +147,9 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
 {
+   if(MQLInfoInteger(MQL_TESTER) && MQLInfoInteger(MQL_OPTIMIZATION))
+      g_strategy.AppendOptimizationCsv();
+
    g_strategy.Deinit();
    g_server.Stop();
    EventKillTimer();
@@ -168,5 +174,23 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
                         const MqlTradeResult &result)
 {
    g_strategy.OnTradeTransaction(trans, request, result);
+}
+
+//+------------------------------------------------------------------+
+// Optimization hooks — used only by the Strategy Tester.
+//   * OnTester()      : pass score (profit factor, 0 when too few trades)
+//   * OnDeinit() also writes one row per pass to oco_opt.csv so a sweep
+//     can read params + metrics without parsing the tester report.
+//+------------------------------------------------------------------+
+double OnTester()
+{
+   if(!MQLInfoInteger(MQL_TESTER))
+      return 0.0;
+
+   int trades = g_strategy.ClosedCount();
+   if(trades < MinTradesPerPass)
+      return 0.0;
+
+   return g_strategy.ScoreProfitFactor();
 }
 //+------------------------------------------------------------------+

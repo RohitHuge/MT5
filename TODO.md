@@ -9,9 +9,10 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked
 ## 1. Verify on your local MT5 (in progress)
 
 - [x] Copy `OCO_Strategy.mq5` + `oco/*.mqh` to `MQL5\Experts\`
+- [x] Add `OCO_Tester.mq5` (no DLL imports) and copy to `MQL5\Experts\`
 - [ ] Compile in MetaEditor (F7) → expect 0 errors
 - [ ] Warm up XAUUSD M1 history (scroll back a few days)
-- [ ] Strategy Tester → **Visualize** → 1 day, real ticks
+- [ ] Strategy Tester → **Visualize** → 1 day, real ticks, **Expert = `OCO_Tester`**
 - [ ] Watch: 2 pendings placed → one triggers → **sibling cancelled on same tick**
 - [ ] Watch: SL ratchets toward price, never backwards, never below entry on a BUY
 - [ ] Check `Common\Files\oco_trades.csv` → `final_sl != initial_sl` on most rows
@@ -69,6 +70,7 @@ D  sl30 act25 trail80   3/4 days   PF 1.32   net +59.20   151 trades   win 28.5%
 
 ## 5. MT5 tester quirks (already hit, documented)
 
+- [x] `DLL loading is not allowed` → `BridgeServer.mqh` imports `ws2_32.dll`, and MQL5 resolves imports at **global init**, so the tester refuses to load. Fixed with `experts/OCO_Tester.mq5` (same strategy, no server, zero DLL imports). Runner now uses `OCO_Tester`.
 - `FromDate == ToDate` → **"tester didn't start"**. Always use a 2-day range.
 - `ExpertParameters=` in the ini → tester hangs. Runner writes the `.set` into `MQL5\Profiles\Tester` instead.
 - A failed run can wedge the next one → `wineserver -k` + kill `metatester64` between runs.

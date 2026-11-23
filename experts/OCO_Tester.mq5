@@ -1,0 +1,163 @@
+//+------------------------------------------------------------------+
+//| OCO_Tester.mq5                                                   |
+//| Strategy-Tester-only entry point — ZERO DLL imports.             |
+//|                                                                  |
+//| Why this file exists:                                            |
+//|   OCO_Strategy.mq5 includes BridgeServer.mqh, which does         |
+//|   #import "ws2_32.dll". MQL5 resolves DLL imports at global      |
+//|   initialization, so the Strategy Tester refuses to load the EA  |
+//|   ("DLL loading is not allowed") unless the terminal globally     |
+//|   permits DLL imports. This entry point includes the SAME        |
+//|   strategy code but no HTTP server, so it needs no DLL at all.   |
+//|                                                                  |
+//| Strategy logic is identical: oco/OcoStrategy.mqh is shared.      |
+//+------------------------------------------------------------------+
+#property copyright "MT5 Platform"
+#property version   "1.00"
+#property strict
+#property description "OCO dual-stop breakout + trailing SL (tester build, no DLL)"
+
+#include "oco/OcoTypes.mqh"
+#include "oco/OcoConfig.mqh"
+#include "oco/OcoStrategy.mqh"
+
+//--- control --------------------------------------------------------
+input bool             InpEnabled            = true;      // Start enabled
+
+//--- core -----------------------------------------------------------
+input long             InpMagic              = 234100;    // Magic number
+input double           InpLots               = 0.01;      // Lot size
+input int              InpPipPoints          = 10;        // Points per pip (XAUUSD: 10)
+
+//--- entry ----------------------------------------------------------
+input ENUM_OCO_REF     InpReferenceMethod    = OCO_REF_LAST_CLOSE;
+input int              InpMidpointBars       = 20;
+input double           InpDistancePips       = 30.0;      // Stop distance from reference
+input double           InpInitialSlPips      = 80.0;      // Initial SL
+
+//--- trailing -------------------------------------------------------
+input double           InpTrailActivationPips = 20.0;     // Profit before trail starts
+input double           InpTrailDistancePips   = 30.0;     // Gap behind peak
+input double           InpTrailStepPips       = 5.0;      // Minimum SL improvement
+input bool             InpUseAtrTrail         = false;
+input double           InpTrailAtrMultiplier  = 1.5;
+input int              InpAtrPeriod           = 14;
+input int              InpTrailTightenAfterBars = 0;
+input double           InpTrailTightenStepPips  = 0.0;
+input double           InpTrailMinDistancePips  = 0.0;
+
+//--- exits ----------------------------------------------------------
+input double           InpHardTpPips         = 0.0;
+input double           InpPartialTpPips      = 0.0;
+input double           InpPartialClosePct    = 50.0;
+input int              InpMaxHoldingBars     = 240;
+input int              InpPendingExpiryBars  = 60;
+
+//--- cycle / filters ------------------------------------------------
+input int              InpCooldownBars       = 5;
+input ENUM_OCO_SESSION InpSessionFilter      = OCO_SESS_LONDON_NY;
+input bool             InpTrendFilter        = false;
+input int              InpEmaFast            = 8;
+input int              InpEmaSlow            = 21;
+input double           InpMinAtrPips         = 0.0;
+input int              InpMaxSpreadPoints    = 0;
+
+//--- optimization (tester only) -------------------------------------
+input int              MinTradesPerPass      = 20;        // Reject passes with fewer trades
+
+COcoStrategy   g_strategy;
+StrategyConfig g_config;
+
+//+------------------------------------------------------------------+
+void ApplyInputs(StrategyConfig &cfg)
+{
+   cfg.magic                   = InpMagic;
+   cfg.lots                    = InpLots;
+   cfg.pip_points              = InpPipPoints;
+   cfg.reference_method        = InpReferenceMethod;
+   cfg.midpoint_bars           = InpMidpointBars;
+   cfg.distance_pips           = InpDistancePips;
+   cfg.initial_sl_pips         = InpInitialSlPips;
+   cfg.trail_activation_pips   = InpTrailActivationPips;
+   cfg.trail_distance_pips     = InpTrailDistancePips;
+   cfg.trail_step_pips         = InpTrailStepPips;
+   cfg.use_atr_trail           = InpUseAtrTrail;
+   cfg.trail_atr_multiplier    = InpTrailAtrMultiplier;
+   cfg.atr_period              = InpAtrPeriod;
+   cfg.trail_tighten_after_bars= InpTrailTightenAfterBars;
+   cfg.trail_tighten_step_pips = InpTrailTightenStepPips;
+   cfg.trail_min_distance_pips = InpTrailMinDistancePips;
+   cfg.hard_tp_pips            = InpHardTpPips;
+   cfg.partial_tp_pips         = InpPartialTpPips;
+   cfg.partial_close_pct       = InpPartialClosePct;
+   cfg.max_holding_bars        = InpMaxHoldingBars;
+   cfg.pending_expiry_bars     = InpPendingExpiryBars;
+   cfg.cooldown_bars           = InpCooldownBars;
+   cfg.session_filter          = InpSessionFilter;
+   cfg.trend_filter            = InpTrendFilter;
+   cfg.ema_fast                = InpEmaFast;
+   cfg.ema_slow                = InpEmaSlow;
+   cfg.min_atr_pips            = InpMinAtrPips;
+   cfg.max_spread_points       = InpMaxSpreadPoints;
+}
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   g_config.SetDefaults();
+   ApplyInputs(g_config);
+
+   string err = "";
+   if(!g_config.Validate(err))
+   {
+      Print("OCO tester: invalid config: ", err);
+      return INIT_PARAMETERS_INCORRECT;
+   }
+
+   if(!g_strategy.Init(g_config, InpEnabled))
+   {
+      Print("OCO tester: strategy init failed: ", g_strategy.LastError());
+      return INIT_FAILED;
+   }
+
+   Print("OCO tester ready. symbol=", _Symbol,
+         " magic=", g_config.magic,
+         " dist=", g_config.distance_pips,
+         " sl=", g_config.initial_sl_pips,
+         " trail_act=", g_config.trail_activation_pips,
+         " trail_dist=", g_config.trail_distance_pips);
+   return INIT_SUCCEEDED;
+}
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   if(MQLInfoInteger(MQL_OPTIMIZATION))
+      g_strategy.AppendOptimizationCsv();
+
+   g_strategy.Deinit();
+}
+
+//+------------------------------------------------------------------+
+void OnTick()
+{
+   g_strategy.OnTick();
+}
+
+//+------------------------------------------------------------------+
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+{
+   g_strategy.OnTradeTransaction(trans, request, result);
+}
+
+//+------------------------------------------------------------------+
+double OnTester()
+{
+   int trades = g_strategy.ClosedCount();
+   if(trades < MinTradesPerPass)
+      return 0.0;
+   return g_strategy.ScoreProfitFactor();
+}
+//+------------------------------------------------------------------+
