@@ -1,5 +1,6 @@
 # Tool / IDE configs
 .commandcode/
+.claude/
 
 # MT5 connectivity POC output logs
 mt5-connectivity-poc/session_err.txt
@@ -22,3 +23,12 @@ venv/
 
 # Docker
 *.log
+
+# Local backtest / sweep run output
+runs/
+.oco-backup-*/
+
+# Generated data caches
+experiments/delta/data_cache/
+backtesting/data/*.parquet
+backtesting/data/*.csv

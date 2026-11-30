@@ -11,7 +11,7 @@ struct StrategyConfig
 {
    long               magic;                  // order magic number
    double             lots;
-   int                pip_points;             // 1 pip = N points (XAUUSD digits=2 -> 10)
+   int                pip_points;             // one strategy unit = N broker points
 
    // entry
    ENUM_OCO_REF       reference_method;
@@ -50,11 +50,11 @@ struct StrategyConfig
    {
       magic                  = 234100;
       lots                   = 0.01;
-      pip_points             = 10;
+      pip_points             = 1;
 
-      reference_method       = OCO_REF_LAST_CLOSE;
+      reference_method       = OCO_REF_CURRENT_OPEN;
       midpoint_bars          = 20;
-      distance_pips          = 30.0;
+      distance_pips          = 10.0;
       initial_sl_pips        = 80.0;
 
       trail_activation_pips  = 20.0;
@@ -70,11 +70,11 @@ struct StrategyConfig
       hard_tp_pips           = 0.0;
       partial_tp_pips        = 0.0;
       partial_close_pct      = 50.0;
-      max_holding_bars       = 240;
-      pending_expiry_bars    = 60;
+      max_holding_bars       = 0;
+      pending_expiry_bars    = 1;
 
-      cooldown_bars          = 5;
-      session_filter         = OCO_SESS_LONDON_NY;
+      cooldown_bars          = 0;
+      session_filter         = OCO_SESS_ALL;
       trend_filter           = false;
       ema_fast               = 8;
       ema_slow               = 21;
@@ -90,6 +90,8 @@ struct StrategyConfig
       if(magic <= 0)                 { err = "magic must be > 0"; return false; }
       if(lots <= 0)                  { err = "lots must be > 0"; return false; }
       if(pip_points <= 0)            { err = "pip_points must be > 0"; return false; }
+      if(reference_method < OCO_REF_LAST_CLOSE || reference_method > OCO_REF_CURRENT_OPEN)
+                                     { err = "invalid reference_method"; return false; }
       if(distance_pips <= 0)         { err = "distance_pips must be > 0"; return false; }
       if(initial_sl_pips <= 0)       { err = "initial_sl_pips must be > 0"; return false; }
       if(trail_activation_pips < 0)  { err = "trail_activation_pips must be >= 0"; return false; }
@@ -102,7 +104,7 @@ struct StrategyConfig
       if(partial_tp_pips < 0)        { err = "partial_tp_pips must be >= 0"; return false; }
       if(partial_close_pct <= 0 || partial_close_pct > 100)
                                      { err = "partial_close_pct must be in (0,100]"; return false; }
-      if(max_holding_bars <= 0)      { err = "max_holding_bars must be > 0"; return false; }
+      if(max_holding_bars < 0)       { err = "max_holding_bars must be >= 0"; return false; }
       if(pending_expiry_bars <= 0)   { err = "pending_expiry_bars must be > 0"; return false; }
       if(cooldown_bars < 0)          { err = "cooldown_bars must be >= 0"; return false; }
       if(ema_fast <= 0 || ema_slow <= 0 || ema_fast >= ema_slow)

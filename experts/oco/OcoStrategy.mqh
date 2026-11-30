@@ -15,6 +15,10 @@ private:
    StrategyConfig     m_cfg;
    ENUM_OCO_STATE     m_state;
    bool               m_enabled;
+   bool               m_fault;
+   bool               m_last_retryable;
+   bool               m_cancel_required;
+   ulong              m_first_fill_order;
    string             m_symbol;
    string             m_group;
    string             m_last_error;
@@ -42,6 +46,10 @@ public:
    {
       m_state           = OCO_DISARMED;
       m_enabled         = false;
+      m_fault           = false;
+      m_last_retryable  = false;
+      m_cancel_required = false;
+      m_first_fill_order = 0;
       m_symbol          = "";
       m_group           = "";
       m_last_error      = "";
@@ -108,6 +116,7 @@ public:
 
    void Enable(bool on)
    {
+      if(on && m_fault) { Print("OCO: enable refused while fault is latched"); return; }
       m_enabled = on;
       if(!on && m_state == OCO_WAITING) m_state = OCO_DISARMED;
       if(on  && m_state == OCO_DISARMED) m_state = OCO_WAITING;
@@ -118,11 +127,11 @@ public:
    //------------------------------------------------------------------
    void OnTick()
    {
-      if(m_state == OCO_ACTIVE)
-         ManageTrade();
-
-      if(m_state == OCO_PENDING)
-         CheckPending();
+      // Broker state is authoritative; retry unresolved cancellation even in ERROR.
+      ReconcilePositions();
+      if(m_cancel_required) CancelAllPending();
+      if(m_trade.active) ManageTrade();
+      if(m_state == OCO_PENDING) CheckPending();
 
       datetime bar_time = iTime(_Symbol, PERIOD_M1, 0);
       if(bar_time > 0 && bar_time != m_last_bar_time)
@@ -136,78 +145,51 @@ public:
                            const MqlTradeRequest &request,
                            const MqlTradeResult &result)
    {
-      if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
+      if(trans.type != TRADE_TRANSACTION_DEAL_ADD || trans.deal == 0) return;
+      if(!HistoryDealSelect(trans.deal)) return;
+      if(HistoryDealGetString(trans.deal, DEAL_SYMBOL) != _Symbol ||
+         HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != m_cfg.magic) return;
+
+      long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+      ulong pos_id = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+      ulong order = (ulong)HistoryDealGetInteger(trans.deal, DEAL_ORDER);
+      if(entry == DEAL_ENTRY_IN || entry == DEAL_ENTRY_INOUT)
       {
-         if(trans.deal == 0) return;
-         if(!HistoryDealSelect(trans.deal)) return;
-
-         if(HistoryDealGetString(trans.deal, DEAL_SYMBOL) != _Symbol) return;
-         if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != m_cfg.magic) return;
-
-         long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
-
-         if(entry == DEAL_ENTRY_IN)
-         {
-            ulong pos    = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
-            ulong ord    = (ulong)HistoryDealGetInteger(trans.deal, DEAL_ORDER);
-            long  dtype  = HistoryDealGetInteger(trans.deal, DEAL_TYPE);
-            double price = HistoryDealGetDouble(trans.deal, DEAL_PRICE);
-            double vol   = HistoryDealGetDouble(trans.deal, DEAL_VOLUME);
-            datetime dt  = (datetime)HistoryDealGetInteger(trans.deal, DEAL_TIME);
-
-            if(m_state != OCO_ACTIVE)
-            {
-               m_trade.position_ticket = pos;
-               m_trade.order_ticket    = ord;
-               m_trade.type            = (dtype == DEAL_TYPE_BUY)
-                                          ? POSITION_TYPE_BUY : POSITION_TYPE_SELL;
-               m_trade.entry           = price;
-               m_trade.peak            = price;
-               m_trade.lowest          = price;
-               m_trade.lots            = vol;
-               m_trade.opened_at       = dt;
-               m_trade.partial_done    = false;
-               m_trade.bars_since_peak = 0;
-               m_trade.initial_sl      = 0.0;
-               m_trade.current_sl      = 0.0;
-               m_trade.active          = true;
-
-               if(PositionSelectByTicket(pos))
-               {
-                  m_trade.initial_sl = PositionGetDouble(POSITION_SL);
-                  m_trade.current_sl = PositionGetDouble(POSITION_SL);
-                  m_trade.lots       = PositionGetDouble(POSITION_VOLUME);
-               }
-               m_state       = OCO_ACTIVE;
-               m_pending_exit = "";
-            }
-            CancelSibling(ord);
-         }
-         else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
-         {
-            ulong pos = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
-            if(m_trade.active && pos == m_trade.position_ticket)
-            {
-               if(PositionSelectByTicket(m_trade.position_ticket))
-               {
-                  double remaining = PositionGetDouble(POSITION_VOLUME);
-                  if(remaining > 0.0)
-                  {
-                     m_trade.lots = remaining;   // partial close
-                     return;
-                  }
-               }
-               RecordClose(trans.deal);
-            }
-         }
+         if(entry == DEAL_ENTRY_INOUT ||
+            (m_first_fill_order != 0 && order != m_first_fill_order))
+            Fault("unexpected second entry or netting reversal; inspect broker positions and orders");
+         if(m_first_fill_order == 0) m_first_fill_order = order;
+         m_cancel_required = true;
+         CancelAllPending();
+         ulong ticket = FindPositionById(pos_id);
+         if(ticket != 0 && !m_trade.active) AdoptPosition(ticket);
+         ReconcilePositions();
       }
-      else if(trans.type == TRADE_TRANSACTION_ORDER_DELETE)
+      else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
       {
-         for(int i = 0; i < 2; i++)
-            if(m_legs[i].active && m_legs[i].ticket == trans.order)
-               m_legs[i].active = false;
+         // On netting accounts the opposite stop may close the first position
+         // rather than appear as a second entry.
+         if(m_first_fill_order != 0 && order != m_first_fill_order &&
+            (order == m_legs[0].ticket || order == m_legs[1].ticket))
+         {
+            m_cancel_required = true;
+            CancelAllPending();
+            Fault("opposite pending order also executed; inspect netting position/deals");
+         }
+         if(m_trade.active && pos_id == m_trade.position_id)
+         {
+            ulong ticket = FindPositionById(pos_id);
+            if(ticket != 0 && PositionSelectByTicket(ticket) && PositionGetDouble(POSITION_VOLUME) > 0.0)
+            {
+               m_trade.position_ticket = ticket;
+               m_trade.lots = PositionGetDouble(POSITION_VOLUME);
+               return;
+            }
+            RecordClose(trans.deal);
+         }
       }
    }
+
 
    //------------------------------------------------------------------
    // read-only surface (HTTP / reporting)
@@ -409,7 +391,7 @@ public:
       if(!c.Validate(err))
          return false;
 
-      bool busy = (m_state == OCO_PENDING || m_state == OCO_ACTIVE);
+      bool busy = (m_state == OCO_PENDING || m_trade.active || m_cancel_required || m_fault);
       if(busy && !force)
       {
          err = "cycle active; pass force=true to change config";
@@ -505,14 +487,14 @@ private:
       if(m_state == OCO_CLOSED)
          m_state = OCO_WAITING;
 
-      if(m_state == OCO_PENDING && m_cfg.pending_expiry_bars > 0)
+      if(m_state == OCO_PENDING && m_cfg.pending_expiry_bars > 0 &&
+         (long)iTime(_Symbol, PERIOD_M1, 0) >= (long)m_pending_since + (long)m_cfg.pending_expiry_bars * 60)
       {
-         if((long)TimeCurrent() - (long)m_pending_since >= (long)m_cfg.pending_expiry_bars * 60)
-         {
-            CancelAllPending();
-            m_state = OCO_WAITING;
-         }
+         m_cancel_required = true;
+         if(CancelAllPending() && !m_trade.active && !m_fault) m_state = OCO_WAITING;
       }
+      if(m_fault || m_cancel_required) return;
+
 
       if(m_state != OCO_WAITING || !m_enabled)
          return;
@@ -579,6 +561,12 @@ private:
       MqlRates r[];
       ArraySetAsSeries(r, true);
       int n = CopyRates(_Symbol, PERIOD_M1, 0, MathMax(5, m_cfg.midpoint_bars + 2), r);
+      if(n < 1) return false;
+      if(m_cfg.reference_method == OCO_REF_CURRENT_OPEN)
+      {
+         ref = r[0].open;
+         return ref > 0.0;
+      }
       if(n < 5) return false;
 
       if(m_cfg.reference_method == OCO_REF_LAST_CLOSE)
@@ -621,6 +609,20 @@ private:
 
    void Arm()
    {
+      ReconcilePositions();
+      if(m_trade.active || m_fault || m_cancel_required || CountPending() > 0) return;
+      if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED))
+      {
+         m_last_error = "entry blocked: terminal disconnected";
+         return;
+      }
+      // On netting accounts another strategy's position would merge with ours.
+      if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING &&
+         PositionSelect(_Symbol))
+      {
+         Fault("symbol already has a netting position; refusing to merge exposure");
+         return;
+      }
       double ref = 0.0;
       if(!GetReference(ref))
       {
@@ -628,22 +630,45 @@ private:
          return;
       }
 
+      long trade_mode = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_MODE);
+      if(trade_mode == SYMBOL_TRADE_MODE_DISABLED || trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY)
+      {
+         m_last_error = "entry skipped: symbol not tradeable";
+         return;
+      }
+
       double pip     = m_pip;
       double dist    = m_cfg.distance_pips * pip;
-      double spread  = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
       double minstop = MinStopDistance();
       double ask     = Ask();
       double bid     = Bid();
 
-      double buy_stop  = ref + dist + spread;
-      double sell_stop = ref - dist;
+      double buy_stop  = NormalizeDouble(ref + dist, _Digits);
+      double sell_stop = NormalizeDouble(ref - dist, _Digits);
       double buy_sl    = buy_stop  - m_cfg.initial_sl_pips * pip;
       double sell_sl   = sell_stop + m_cfg.initial_sl_pips * pip;
       double buy_tp    = (m_cfg.hard_tp_pips > 0) ? buy_stop  + m_cfg.hard_tp_pips * pip : 0.0;
       double sell_tp   = (m_cfg.hard_tp_pips > 0) ? sell_stop - m_cfg.hard_tp_pips * pip : 0.0;
 
-      buy_stop  = MathMax(buy_stop,  ask + minstop);
-      sell_stop = MathMin(sell_stop, bid - minstop);
+      if(ask <= 0 || bid <= 0 || buy_stop <= ask || sell_stop >= bid ||
+         buy_stop - ask < minstop || bid - sell_stop < minstop)
+      {
+         m_last_error = "entry skipped: candle levels invalid against bid/ask or broker stop distance";
+         Print("OCO: ", m_last_error, " ref=", ref, " buy=", buy_stop, " sell=", sell_stop, " bid=", bid, " ask=", ask);
+         return;
+      }
+      long modes = SymbolInfoInteger(_Symbol, SYMBOL_EXPIRATION_MODE);
+      if((modes & SYMBOL_EXPIRATION_GTC) == 0)
+      {
+         m_last_error = "entry skipped: broker does not support GTC pending orders";
+         return;
+      }
+      m_pending_since = iTime(_Symbol, PERIOD_M1, 0);
+      if(m_pending_since <= 0 || TimeCurrent() >= m_pending_since + m_cfg.pending_expiry_bars * 60)
+      {
+         m_last_error = "entry skipped: candle expiry already reached";
+         return;
+      }
       buy_sl    = MathMin(buy_sl,    buy_stop  - minstop);
       sell_sl   = MathMax(sell_sl,   sell_stop + minstop);
 
@@ -656,16 +681,39 @@ private:
       string comment = "oco:" + group;
       if(StringLen(comment) > 31) comment = StringSubstr(comment, 0, 31);
 
+      m_first_fill_order = 0;
+      m_legs[0].ticket = 0; m_legs[1].ticket = 0;
+      m_legs[0].active = false; m_legs[1].active = false;
       ulong tb = 0, ts = 0;
       if(do_buy)  tb = PlacePending(ORDER_TYPE_BUY_STOP,  buy_stop,  buy_sl,  buy_tp,  comment);
-      if(do_sell) ts = PlacePending(ORDER_TYPE_SELL_STOP, sell_stop, sell_sl, sell_tp, comment);
+      // A fill can occur during the first request, before the sibling is sent.
+      ReconcilePositions();
+      if(m_trade.active || m_fault)
+      {
+         m_cancel_required = true;
+         CancelAllPending();
+         if(!m_fault) m_state = OCO_ACTIVE;
+         return;
+      }
+      if(do_sell && (!do_buy || tb != 0) && TimeCurrent() < m_pending_since + m_cfg.pending_expiry_bars * 60)
+         ts = PlacePending(ORDER_TYPE_SELL_STOP, sell_stop, sell_sl, sell_tp, comment);
 
       if((do_buy && tb == 0) || (do_sell && ts == 0))
       {
-         if(tb != 0) CancelOrder(tb);
-         if(ts != 0) CancelOrder(ts);
-         if(m_last_error == "") m_last_error = "pending placement failed";
-         m_state = OCO_WAITING;
+         // Broker rejected for a transient reason (market closed at the
+         // session boundary, requote, brief disconnect). Nothing is live,
+         // so skip this bar and retry on the next one instead of latching
+         // a fault that would disarm the EA permanently.
+         if(tb == 0 && ts == 0 && m_last_retryable)
+         {
+            m_cancel_required = false;
+            m_state = OCO_WAITING;
+            Print("OCO: entry deferred (retryable): ", m_last_error);
+            return;
+         }
+         m_cancel_required = true;
+         CancelAllPending();
+         Fault("incomplete OCO placement; entries halted, inspect broker state");
          return;
       }
 
@@ -686,42 +734,34 @@ private:
       }
 
       m_group         = group;
-      m_pending_since = TimeCurrent();
+      Print("OCO: setup candle=", TimeToString(m_pending_since, TIME_DATE|TIME_SECONDS),
+            " reference=", DoubleToString(ref, _Digits), " buy=", DoubleToString(buy_stop, _Digits),
+            " sell=", DoubleToString(sell_stop, _Digits), " expiry=",
+            TimeToString(m_pending_since + m_cfg.pending_expiry_bars * 60, TIME_DATE|TIME_SECONDS));
       m_state         = OCO_PENDING;
       m_last_error    = "";
    }
 
    void CheckPending()
    {
-      for(int i = 0; i < 2; i++)
+      ReconcilePositions();
+      if(m_trade.active || m_fault) return;
+      int count = CountPending();
+      if(count == 0 && !m_cancel_required) m_state = OCO_WAITING;
+      else if(count != (m_cfg.trend_filter ? 1 : 2) && !m_cancel_required)
       {
-         if(!m_legs[i].active) continue;
-         if(m_legs[i].ticket == 0 || !OrderSelect(m_legs[i].ticket))
-            m_legs[i].active = false;
+         m_cancel_required = true;
+         CancelAllPending();
+         Fault("incomplete pending pair; inspect broker state");
       }
-
-      if(m_state == OCO_ACTIVE) return;
-
-      // fallback: if a position exists with our magic, adopt it
-      for(int i = PositionsTotal() - 1; i >= 0; i--)
-      {
-         ulong t = PositionGetTicket(i);
-         if(t == 0 || !PositionSelectByTicket(t)) continue;
-         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-         if((long)PositionGetInteger(POSITION_MAGIC) != m_cfg.magic) continue;
-         AdoptPosition(t);
-         return;
-      }
-
-      bool any = (m_legs[0].active || m_legs[1].active);
-      if(!any) m_state = OCO_WAITING;
    }
 
    void AdoptPosition(ulong ticket)
    {
       if(!PositionSelectByTicket(ticket)) return;
       m_trade.position_ticket = ticket;
-      m_trade.order_ticket    = ticket;
+      m_trade.position_id     = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      m_trade.order_ticket    = 0;
       m_trade.type            = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
       m_trade.entry           = PositionGetDouble(POSITION_PRICE_OPEN);
       m_trade.initial_sl      = PositionGetDouble(POSITION_SL);
@@ -733,32 +773,96 @@ private:
       m_trade.partial_done    = false;
       m_trade.bars_since_peak = 0;
       m_trade.active          = true;
-      m_state                 = OCO_ACTIVE;
+      m_state                 = m_fault ? OCO_ERROR : OCO_ACTIVE;
    }
 
-   void CancelSibling(ulong filled_order)
+   void Fault(string message)
    {
-      for(int i = 0; i < 2; i++)
-      {
-         if(!m_legs[i].active) continue;
-         if(m_legs[i].ticket == filled_order)
-         {
-            m_legs[i].active = false;
-            continue;
-         }
-         if(CancelOrder(m_legs[i].ticket)) m_legs[i].active = false;
-      }
+      if(!m_fault || m_last_error != message) Print("OCO ERROR: ", message);
+      m_fault = true;
+      m_enabled = false;
+      m_state = OCO_ERROR;
+      m_last_error = message;
    }
 
-   void CancelAllPending()
+   ulong FindPositionById(ulong id)
    {
-      for(int i = 0; i < 2; i++)
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
       {
-         if(!m_legs[i].active) continue;
-         CancelOrder(m_legs[i].ticket);
-         m_legs[i].active = false;
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+         if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
+            (long)PositionGetInteger(POSITION_MAGIC) == m_cfg.magic &&
+            (ulong)PositionGetInteger(POSITION_IDENTIFIER) == id) return ticket;
       }
+      return 0;
    }
+
+   void ReconcilePositions()
+   {
+      int count = 0;
+      ulong first = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || !PositionSelectByTicket(t)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
+            (long)PositionGetInteger(POSITION_MAGIC) != m_cfg.magic) continue;
+         count++;
+         if(first == 0) first = t;
+      }
+      if(count > 1)
+      {
+         m_cancel_required = true;
+         Fault("multiple strategy positions detected; manual intervention required");
+      }
+      if(count == 1 && !m_trade.active)
+      {
+         AdoptPosition(first);
+         m_cancel_required = true;
+      }
+      if(m_trade.active && FindPositionById(m_trade.position_id) == 0 && count > 0)
+         Fault("tracked position changed unexpectedly; manual intervention required");
+   }
+
+   int CountPending()
+   {
+      int count = 0;
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || !OrderSelect(t)) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol || (long)OrderGetInteger(ORDER_MAGIC) != m_cfg.magic) continue;
+         ENUM_ORDER_TYPE type = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+         if(type == ORDER_TYPE_BUY_STOP || type == ORDER_TYPE_SELL_STOP) count++;
+      }
+      return count;
+   }
+
+   bool CancelAllPending()
+   {
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      {
+         ulong t = OrderGetTicket(i);
+         if(t == 0 || !OrderSelect(t)) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol || (long)OrderGetInteger(ORDER_MAGIC) != m_cfg.magic) continue;
+         ENUM_ORDER_TYPE type = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
+         if(type == ORDER_TYPE_BUY_STOP || type == ORDER_TYPE_SELL_STOP) CancelOrder(t);
+      }
+      bool cleared = CountPending() == 0;
+      if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED))
+         cleared = false;  // local order cache alone cannot confirm broker state
+      m_cancel_required = !cleared;
+      for(int i = 0; i < 2; i++)
+         if(m_legs[i].active && !OrderSelect(m_legs[i].ticket)) m_legs[i].active = false;
+      if(!cleared)
+      {
+         m_last_error = "pending cancellation unconfirmed; retrying and blocking entries";
+         Print("OCO: ", m_last_error);
+      }
+      return cleared;
+   }
+
 
    //------------------------------------------------------------------
    // trade management
@@ -886,7 +990,7 @@ private:
       WriteCsv(rec);
 
       m_trade.active    = false;
-      m_state           = OCO_CLOSED;
+      m_state           = m_fault ? OCO_ERROR : OCO_CLOSED;
       m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
       m_pending_exit    = "";
       m_group           = "";
@@ -904,8 +1008,29 @@ private:
    //------------------------------------------------------------------
    // order operations
    //------------------------------------------------------------------
+   // Transient broker rejections (market closed at a session boundary,
+   // requote, price moved, brief disconnect) must NOT latch a fault.
+   bool IsRetryableRetcode(uint rc)
+   {
+      switch(rc)
+      {
+         case TRADE_RETCODE_REQUOTE:           // 10004
+         case TRADE_RETCODE_REJECT:            // 10006
+         case TRADE_RETCODE_TIMEOUT:           // 10012
+         case TRADE_RETCODE_TRADE_DISABLED:    // 10017
+         case TRADE_RETCODE_MARKET_CLOSED:     // 10018
+         case TRADE_RETCODE_PRICE_CHANGED:     // 10020
+         case TRADE_RETCODE_PRICE_OFF:         // 10021
+         case TRADE_RETCODE_CONNECTION:        // 10031
+         case TRADE_RETCODE_TOO_MANY_REQUESTS: // 10033
+            return true;
+      }
+      return false;
+   }
+
    ulong PlacePending(ENUM_ORDER_TYPE type, double price, double sl, double tp, string comment)
    {
+      m_last_retryable = false;
       ENUM_ORDER_TYPE_FILLING fills[3] = {ORDER_FILLING_RETURN, ORDER_FILLING_FOK, ORDER_FILLING_IOC};
 
       for(int i = 0; i < 3; i++)
@@ -926,6 +1051,7 @@ private:
          req.magic        = (ulong)m_cfg.magic;
          req.comment      = comment;
          req.type_time    = ORDER_TIME_GTC;
+         req.expiration   = 0;
          req.type_filling = fills[i];
 
          bool ok = OrderSend(req, res);
@@ -936,6 +1062,7 @@ private:
             continue;
 
          m_last_error = "pending " + IntegerToString((long)res.retcode) + ": " + res.comment;
+         m_last_retryable = IsRetryableRetcode(res.retcode);
          return 0;
       }
       return 0;
@@ -951,7 +1078,9 @@ private:
       req.action = TRADE_ACTION_REMOVE;
       req.order  = ticket;
       bool ok = OrderSend(req, res);
-      return (ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED));
+      if(!ok || (res.retcode != TRADE_RETCODE_DONE && res.retcode != TRADE_RETCODE_PLACED))
+         Print("OCO: cancel failed ticket=", ticket, " retcode=", res.retcode, " error=", GetLastError(), " ", res.comment);
+      return !OrderSelect(ticket);
    }
 
    bool ModifySL(double sl)
@@ -969,7 +1098,20 @@ private:
       req.magic    = (ulong)m_cfg.magic;
 
       bool ok = OrderSend(req, res);
-      return (ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_PLACED));
+      if(!ok || res.retcode != TRADE_RETCODE_DONE)
+      {
+         m_last_error = "SL modification failed: retcode=" + IntegerToString((long)res.retcode) + " " + res.comment;
+         Print("OCO: ", m_last_error, " ticket=", m_trade.position_ticket, " requested=", req.sl, " error=", GetLastError());
+         return false;
+      }
+      if(!PositionSelectByTicket(m_trade.position_ticket) ||
+         MathAbs(PositionGetDouble(POSITION_SL) - req.sl) > _Point * 0.5)
+      {
+         m_last_error = "SL modification not yet confirmed in position state";
+         Print("OCO: ", m_last_error, " ticket=", m_trade.position_ticket);
+         return false;
+      }
+      return true;
    }
 
    bool CloseVolume(double volume, string comment)
@@ -1071,59 +1213,31 @@ private:
    //------------------------------------------------------------------
    void Rehydrate()
    {
-      int found = 0;
-      for(int i = OrdersTotal() - 1; i >= 0 && found < 2; i--)
+      // Never extend a pre-restart order's life or assume its sibling is gone.
+      int pending = CountPending();
+      ReconcilePositions();
+      if(pending > 0)
       {
-         ulong t = OrderGetTicket(i);
-         if(t == 0 || !OrderSelect(t)) continue;
-         if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
-         if((long)OrderGetInteger(ORDER_MAGIC) != m_cfg.magic) continue;
-
-         ENUM_ORDER_TYPE ot = (ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE);
-         if(ot != ORDER_TYPE_BUY_STOP && ot != ORDER_TYPE_SELL_STOP) continue;
-
-         m_legs[found].ticket = t;
-         m_legs[found].type   = ot;
-         m_legs[found].price  = OrderGetDouble(ORDER_PRICE_OPEN);
-         m_legs[found].sl     = OrderGetDouble(ORDER_SL);
-         m_legs[found].tp     = OrderGetDouble(ORDER_TP);
-         m_legs[found].lots   = OrderGetDouble(ORDER_VOLUME_CURRENT);
-         m_legs[found].active = true;
-         found++;
+         m_cancel_required = true;
+         CancelAllPending();
+         Print("OCO: restart recovery requested removal of ", pending, " existing pending orders");
       }
-
-      for(int i = PositionsTotal() - 1; i >= 0; i--)
-      {
-         ulong t = PositionGetTicket(i);
-         if(t == 0 || !PositionSelectByTicket(t)) continue;
-         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
-         if((long)PositionGetInteger(POSITION_MAGIC) != m_cfg.magic) continue;
-         AdoptPosition(t);
-         m_pending_since = TimeCurrent();
-         return;
-      }
-
-      if(found > 0)
-      {
-         m_state         = OCO_PENDING;
-         m_pending_since = TimeCurrent();
-      }
-      else
-      {
-         m_state = m_enabled ? OCO_WAITING : OCO_DISARMED;
-      }
+      if(m_trade.active && !m_fault) m_state = OCO_ACTIVE;
+      else if(!m_fault) m_state = m_enabled ? OCO_WAITING : OCO_DISARMED;
    }
+
 
    //------------------------------------------------------------------
    // CSV
    //------------------------------------------------------------------
    void OpenCsv()
    {
-      m_csv = FileOpen("oco_trades.csv",
-                       FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON, ',');
+      // Tester files belong to the isolated tester agent, never the shared live folder.
+      int flags = FILE_CSV|FILE_ANSI;
+      if(!MQLInfoInteger(MQL_TESTER)) flags |= FILE_COMMON;
+      m_csv = FileOpen("oco_trades.csv", FILE_READ|FILE_WRITE|flags, ',');
       if(m_csv == INVALID_HANDLE)
-         m_csv = FileOpen("oco_trades.csv",
-                          FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_COMMON, ',');
+         m_csv = FileOpen("oco_trades.csv", FILE_WRITE|flags, ',');
 
       if(m_csv == INVALID_HANDLE) return;
 

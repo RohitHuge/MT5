@@ -38,7 +38,8 @@ enum ENUM_OCO_REF
    OCO_REF_LAST_CLOSE = 0,
    OCO_REF_MIDPOINT,
    OCO_REF_VWAP,
-   OCO_REF_PREV_MID
+   OCO_REF_PREV_MID,
+   OCO_REF_CURRENT_OPEN
 };
 
 struct OcoLeg
@@ -55,6 +56,7 @@ struct OcoLeg
 struct OcoTrade
 {
    ulong            position_ticket;
+   ulong            position_id;
    ulong            order_ticket;
    ENUM_POSITION_TYPE type;
    double           entry;

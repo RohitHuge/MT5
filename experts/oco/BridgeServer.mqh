@@ -262,7 +262,9 @@ private:
    {
       if(m_strategy == NULL) return "{\"ok\":false,\"error\":\"no strategy\"}";
       m_strategy.Enable(on);
-      return "{\"ok\":true,\"enabled\":" + (on ? "true" : "false") +
+      if(on && !m_strategy.IsEnabled())
+         return "{\"ok\":false,\"error\":\"enable refused; strategy requires attention\"}";
+      return "{\"ok\":true,\"enabled\":" + (m_strategy.IsEnabled() ? "true" : "false") +
              ",\"state\":\"" + m_strategy.StateText() + "\"}";
    }
 

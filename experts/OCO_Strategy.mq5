@@ -19,18 +19,18 @@
 #include "oco/BridgeServer.mqh"
 
 //--- control --------------------------------------------------------
-input bool             InpEnabled            = true;      // Start enabled
+input bool             InpEnabled            = false;     // Explicit enable required
 input int              InpPort               = 8002;      // HTTP control port (live only)
 
 //--- core -----------------------------------------------------------
 input long             InpMagic              = 234100;    // Magic number
 input double           InpLots               = 0.01;      // Lot size
-input int              InpPipPoints          = 10;        // Points per pip (XAUUSD: 10)
+input int              InpPipPoints          = 1;        // One strategy unit = one broker point
 
 //--- entry ----------------------------------------------------------
-input ENUM_OCO_REF     InpReferenceMethod    = OCO_REF_LAST_CLOSE;
+input ENUM_OCO_REF     InpReferenceMethod    = OCO_REF_CURRENT_OPEN;
 input int              InpMidpointBars       = 20;
-input double           InpDistancePips       = 30.0;      // Stop distance from reference
+input double           InpDistancePips       = 10.0;      // Stop distance from reference
 input double           InpInitialSlPips      = 80.0;      // Initial SL
 
 //--- trailing -------------------------------------------------------
@@ -48,12 +48,12 @@ input double           InpTrailMinDistancePips  = 0.0;
 input double           InpHardTpPips         = 0.0;
 input double           InpPartialTpPips      = 0.0;
 input double           InpPartialClosePct    = 50.0;
-input int              InpMaxHoldingBars     = 240;
-input int              InpPendingExpiryBars  = 60;
+input int              InpMaxHoldingBars     = 0;
+input int              InpPendingExpiryBars  = 1;
 
 //--- cycle / filters ------------------------------------------------
-input int              InpCooldownBars       = 5;
-input ENUM_OCO_SESSION InpSessionFilter      = OCO_SESS_LONDON_NY;
+input int              InpCooldownBars       = 0;
+input ENUM_OCO_SESSION InpSessionFilter      = OCO_SESS_ALL;
 input bool             InpTrendFilter        = false;
 input int              InpEmaFast            = 8;
 input int              InpEmaSlow            = 21;
@@ -106,10 +106,8 @@ int OnInit()
    g_config.SetDefaults();
    ApplyInputs(g_config);
 
-   // Live: a persisted config file overrides the inputs.
-   // Tester: inputs are authoritative (optimizer/ini).
-   if(!MQLInfoInteger(MQL_TESTER))
-      g_config.Load();
+   // Inputs are authoritative: old FILE_COMMON settings may use incompatible units.
+   Print("OCO: startup uses EA inputs; persisted oco_config.ini is not loaded");
 
    string err = "";
    if(!g_config.Validate(err))
@@ -140,6 +138,8 @@ int OnInit()
          " symbol=", _Symbol,
          " magic=", g_config.magic,
          " pip_points=", g_config.pip_points,
+         " point=", DoubleToString(_Point, _Digits),
+         " entry_price_distance=", DoubleToString(g_config.distance_pips * g_config.Pip(), _Digits),
          " enabled=", InpEnabled);
    return INIT_SUCCEEDED;
 }
@@ -151,7 +151,7 @@ void OnDeinit(const int reason)
       g_strategy.AppendOptimizationCsv();
 
    g_strategy.Deinit();
-   g_server.Stop();
+   if(!MQLInfoInteger(MQL_TESTER)) g_server.Stop();
    EventKillTimer();
 }
 

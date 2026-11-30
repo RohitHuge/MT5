@@ -1,16 +1,19 @@
 //+------------------------------------------------------------------+
 //| OCO_Tester.mq5                                                   |
-//| Strategy-Tester-only entry point — ZERO DLL imports.             |
+//| OCO Dual-Stop Breakout + Trailing SL — Strategy Tester entry     |
 //|                                                                  |
-//| Why this file exists:                                            |
-//|   OCO_Strategy.mq5 includes BridgeServer.mqh, which does         |
-//|   #import "ws2_32.dll". MQL5 resolves DLL imports at global      |
-//|   initialization, so the Strategy Tester refuses to load the EA  |
-//|   ("DLL loading is not allowed") unless the terminal globally     |
-//|   permits DLL imports. This entry point includes the SAME        |
-//|   strategy code but no HTTP server, so it needs no DLL at all.   |
+//| IDENTICAL LOGIC to OCO_Strategy.mq5. The ONLY differences are:   |
+//|   • this file omits  #include "oco/BridgeServer.mqh"             |
+//|     (and therefore the ws2_32.dll import)                        |
+//|   • no HTTP server start / poll / stop                           |
 //|                                                                  |
-//| Strategy logic is identical: oco/OcoStrategy.mqh is shared.      |
+//| Every other part — input block, ApplyInputs, OnInit body,        |
+//| OnDeinit, OnTick, OnTradeTransaction, OnTester — is kept in step |
+//| with OCO_Strategy.mq5. All strategy logic lives in oco/*.mqh and |
+//| is shared by both entry points.                                  |
+//|                                                                  |
+//| InpPort is present but unused here; it is kept so that the same  |
+//| .set / tester input list works for both files.                   |
 //+------------------------------------------------------------------+
 #property copyright "MT5 Platform"
 #property version   "1.00"
@@ -22,17 +25,18 @@
 #include "oco/OcoStrategy.mqh"
 
 //--- control --------------------------------------------------------
-input bool             InpEnabled            = true;      // Start enabled
+input bool             InpEnabled            = false;     // Explicit enable required
+input int              InpPort               = 8002;      // HTTP control port (unused in tester)
 
 //--- core -----------------------------------------------------------
 input long             InpMagic              = 234100;    // Magic number
 input double           InpLots               = 0.01;      // Lot size
-input int              InpPipPoints          = 10;        // Points per pip (XAUUSD: 10)
+input int              InpPipPoints          = 1;         // One strategy unit = one broker point
 
 //--- entry ----------------------------------------------------------
-input ENUM_OCO_REF     InpReferenceMethod    = OCO_REF_LAST_CLOSE;
+input ENUM_OCO_REF     InpReferenceMethod    = OCO_REF_CURRENT_OPEN;
 input int              InpMidpointBars       = 20;
-input double           InpDistancePips       = 30.0;      // Stop distance from reference
+input double           InpDistancePips       = 10.0;      // Stop distance from reference
 input double           InpInitialSlPips      = 80.0;      // Initial SL
 
 //--- trailing -------------------------------------------------------
@@ -50,12 +54,12 @@ input double           InpTrailMinDistancePips  = 0.0;
 input double           InpHardTpPips         = 0.0;
 input double           InpPartialTpPips      = 0.0;
 input double           InpPartialClosePct    = 50.0;
-input int              InpMaxHoldingBars     = 240;
-input int              InpPendingExpiryBars  = 60;
+input int              InpMaxHoldingBars     = 0;
+input int              InpPendingExpiryBars  = 1;
 
 //--- cycle / filters ------------------------------------------------
-input int              InpCooldownBars       = 5;
-input ENUM_OCO_SESSION InpSessionFilter      = OCO_SESS_LONDON_NY;
+input int              InpCooldownBars       = 0;
+input ENUM_OCO_SESSION InpSessionFilter      = OCO_SESS_ALL;
 input bool             InpTrendFilter        = false;
 input int              InpEmaFast            = 8;
 input int              InpEmaSlow            = 21;
@@ -63,9 +67,9 @@ input double           InpMinAtrPips         = 0.0;
 input int              InpMaxSpreadPoints    = 0;
 
 //--- optimization (tester only) -------------------------------------
-input int              MinTradesPerPass      = 20;        // Reject passes with fewer trades
+input int              MinTradesPerPass      = 20;      // Reject passes with fewer trades
 
-COcoStrategy   g_strategy;
+COcoStrategy  g_strategy;
 StrategyConfig g_config;
 
 //+------------------------------------------------------------------+
@@ -107,35 +111,42 @@ int OnInit()
    g_config.SetDefaults();
    ApplyInputs(g_config);
 
+   // Inputs are authoritative: old FILE_COMMON settings may use incompatible units.
+   Print("OCO: startup uses EA inputs; persisted oco_config.ini is not loaded");
+
    string err = "";
    if(!g_config.Validate(err))
    {
-      Print("OCO tester: invalid config: ", err);
+      Print("OCO: invalid config: ", err);
       return INIT_PARAMETERS_INCORRECT;
    }
 
    if(!g_strategy.Init(g_config, InpEnabled))
    {
-      Print("OCO tester: strategy init failed: ", g_strategy.LastError());
+      Print("OCO: strategy init failed: ", g_strategy.LastError());
       return INIT_FAILED;
    }
 
-   Print("OCO tester ready. symbol=", _Symbol,
+   // Tester build: no HTTP server. The live counterpart starts :InpPort here.
+
+   Print("OCO ready. tester=", (bool)MQLInfoInteger(MQL_TESTER),
+         " symbol=", _Symbol,
          " magic=", g_config.magic,
-         " dist=", g_config.distance_pips,
-         " sl=", g_config.initial_sl_pips,
-         " trail_act=", g_config.trail_activation_pips,
-         " trail_dist=", g_config.trail_distance_pips);
+         " pip_points=", g_config.pip_points,
+         " point=", DoubleToString(_Point, _Digits),
+         " entry_price_distance=", DoubleToString(g_config.distance_pips * g_config.Pip(), _Digits),
+         " enabled=", InpEnabled);
    return INIT_SUCCEEDED;
 }
 
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
 {
-   if(MQLInfoInteger(MQL_OPTIMIZATION))
+   if(MQLInfoInteger(MQL_TESTER) && MQLInfoInteger(MQL_OPTIMIZATION))
       g_strategy.AppendOptimizationCsv();
 
    g_strategy.Deinit();
+   EventKillTimer();
 }
 
 //+------------------------------------------------------------------+
@@ -153,11 +164,20 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
 }
 
 //+------------------------------------------------------------------+
+// Optimization hooks — used only by the Strategy Tester.
+//   * OnTester()      : pass score (profit factor, 0 when too few trades)
+//   * OnDeinit() also writes one row per pass to oco_opt.csv so a sweep
+//     can read params + metrics without parsing the tester report.
+//+------------------------------------------------------------------+
 double OnTester()
 {
+   if(!MQLInfoInteger(MQL_TESTER))
+      return 0.0;
+
    int trades = g_strategy.ClosedCount();
    if(trades < MinTradesPerPass)
       return 0.0;
+
    return g_strategy.ScoreProfitFactor();
 }
 //+------------------------------------------------------------------+
