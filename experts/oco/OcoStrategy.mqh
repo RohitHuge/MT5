@@ -122,19 +122,31 @@ public:
       if(on  && m_state == OCO_DISARMED) m_state = OCO_WAITING;
    }
 
-   // Explicit escape hatch: clear a latched fault. Refused while the broker
-   // still shows our exposure, because only a human should resolve that.
+   // Explicit escape hatch: clear a latched fault. Refused only while the
+   // broker still shows our exposure - checked live, not from cached flags.
    bool ResetFault(string &err)
    {
       err = "";
       ReconcilePositions();
-      int pending = CountPending();
-      if(m_trade.active || pending > 0)
+
+      // Broker is authoritative: a stale m_trade.active must not block a reset.
+      int our_positions = 0;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
       {
-         err = "cannot reset: strategy still has " +
-               (m_trade.active ? "an open position" : IntegerToString(pending) + " pending order(s)");
+         ulong t = PositionGetTicket(i);
+         if(t == 0 || !PositionSelectByTicket(t)) continue;
+         if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
+            (long)PositionGetInteger(POSITION_MAGIC) == m_cfg.magic) our_positions++;
+      }
+      int pending = CountPending();
+
+      if(our_positions > 0 || pending > 0)
+      {
+         err = "cannot reset: broker still has " + IntegerToString(our_positions) +
+               " position(s) and " + IntegerToString(pending) + " pending order(s)";
          return false;
       }
+
       m_fault           = false;
       m_enabled         = false;
       m_cancel_required = false;
@@ -142,6 +154,8 @@ public:
       m_last_error      = "";
       m_pending_exit    = "";
       m_pending_since   = 0;
+      m_trade.active    = false;
+      m_group           = "";
       m_legs[0].active  = false;
       m_legs[1].active  = false;
       m_state           = OCO_DISARMED;
@@ -872,8 +886,63 @@ private:
          AdoptPosition(first);
          m_cancel_required = true;
       }
-      if(m_trade.active && FindPositionById(m_trade.position_id) == 0 && count > 0)
-         Fault("tracked position changed unexpectedly; manual intervention required");
+      if(m_trade.active && FindPositionById(m_trade.position_id) == 0)
+      {
+         if(count > 0)
+         {
+            // Another position exists that is not the one we track: ambiguous,
+            // only a human can decide which exposure is intended.
+            Fault("tracked position changed unexpectedly; manual intervention required");
+         }
+         else
+         {
+            // Nothing of ours is open at the broker. Either the closing deal
+            // was never observed (manual close, disconnect, missed callback)
+            // or history has not landed yet. Freeing the cycle is always safe
+            // because there is no exposure left to manage.
+            RecoverVanishedPosition();
+         }
+      }
+   }
+
+   // Called when the tracked position no longer exists at the broker.
+   // Recovers the closing deal from history so the trade still shows on the
+   // dashboard, then releases the single-cycle slot.
+   void RecoverVanishedPosition()
+   {
+      ulong close_deal = 0;
+      if(HistorySelectByPosition((long)m_trade.position_id))
+      {
+         for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+         {
+            ulong d = HistoryDealGetTicket(i);
+            if(d == 0) continue;
+            long entry = HistoryDealGetInteger(d, DEAL_ENTRY);
+            if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+            {
+               close_deal = d;
+               break;
+            }
+         }
+      }
+
+      Print("OCO: tracked position ", m_trade.position_id,
+            " is gone at the broker; recovering cycle",
+            close_deal != 0 ? " from deal history" : " (no closing deal found)");
+
+      if(close_deal != 0 && HistoryDealSelect(close_deal))
+      {
+         m_trade.active = true;      // RecordClose expects an active trade
+         RecordClose(close_deal);    // sets CLOSED + cooldown, writes CSV
+         return;
+      }
+
+      // No closing deal: clear the slot but do not invent a P&L record.
+      m_trade.active    = false;
+      m_state           = m_fault ? OCO_ERROR : OCO_CLOSED;
+      m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
+      m_pending_exit    = "";
+      m_group           = "";
    }
 
    int CountPending()
