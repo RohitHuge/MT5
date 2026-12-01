@@ -51,6 +51,13 @@ class EaClient:
     def enable(self, on: bool) -> dict[str, Any]:
         return self._request("POST", "/strategy/enable" if on else "/strategy/disable", None, timeout=10.0)
 
+    def reset(self) -> dict[str, Any]:
+        """Clear a latched fault. The EA refuses while exposure exists."""
+        return self._request("POST", "/strategy/reset", None, timeout=10.0)
+
+    def sessions(self) -> dict[str, Any]:
+        return self._request("GET", "/strategy/sessions", timeout=5.0)
+
     # --- market / history -------------------------------------------------
     def history(self) -> list[dict[str, Any]]:
         data = self._request("GET", "/history", timeout=10.0)

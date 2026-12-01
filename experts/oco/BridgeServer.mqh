@@ -202,6 +202,10 @@ private:
          json = HandleEnable(true);
       else if(path_only == "/strategy/disable" && method == "POST")
          json = HandleEnable(false);
+      else if(path_only == "/strategy/reset" && method == "POST")
+         json = HandleReset();
+      else if(path_only == "/strategy/sessions" && method == "GET")
+         json = HandleSessions();
       else if(path_only == "/history" && method == "GET")
          json = HandleHistory();
       else if(StringFind(path_only, "/symbol/") == 0 && method == "GET")
@@ -272,6 +276,53 @@ private:
    {
       if(m_strategy == NULL) return "[]";
       return m_strategy.HistoryJson();
+   }
+
+   string HandleReset()
+   {
+      if(m_strategy == NULL) return "{\"ok\":false,\"error\":\"no strategy\"}";
+
+      string err = "";
+      if(!m_strategy.ResetFault(err))
+         return "{\"ok\":false," + JStr("error", err) + "}";
+
+      return "{\"ok\":true,\"state\":\"" + m_strategy.StateText() +
+             "\",\"enabled\":" + (m_strategy.IsEnabled() ? "true" : "false") + "}";
+   }
+
+   // Session windows are defined in OcoStrategy::SessionAllowed(). Exposing the
+   // same numbers here keeps the UI from drifting if they are ever changed.
+   string HandleSessions()
+   {
+      int    now_h  = 0;
+      bool   london = false, ny = false;
+      if(m_strategy != NULL)
+      {
+         m_strategy.SessionState(now_h, london, ny);
+      }
+      else
+      {
+         MqlDateTime dt;
+         TimeToStruct(TimeGMT(), dt);
+         now_h  = dt.hour;
+         london = (now_h >= 7  && now_h < 16);
+         ny     = (now_h >= 12 && now_h < 21);
+      }
+
+      return "{" +
+         JInt("now_hour_utc", now_h) + "," +
+         JStr("now_utc", TimeToString(TimeGMT(), TIME_DATE | TIME_SECONDS)) + "," +
+         JStr("now_ist", TimeToString((datetime)(TimeGMT() + 19800), TIME_DATE | TIME_SECONDS)) + "," +
+         JStr("filter", m_strategy != NULL ? IntegerToString((long)m_strategy.SessionFilter()) : "0") + "," +
+         "\"sessions\":[" +
+            "{" + JStr("name", "London") + "," + JInt("open_hour_utc", 7) + "," +
+               JInt("close_hour_utc", 16) + "," + JStr("open_ist", "12:30") + "," +
+               JStr("close_ist", "21:30") + "," + JBool("open", london) + "}," +
+            "{" + JStr("name", "NewYork") + "," + JInt("open_hour_utc", 12) + "," +
+               JInt("close_hour_utc", 21) + "," + JStr("open_ist", "17:30") + "," +
+               JStr("close_ist", "02:30") + "," + JBool("open", ny) + "}" +
+         "]" +
+      "}";
    }
 
    string HandleOrders()

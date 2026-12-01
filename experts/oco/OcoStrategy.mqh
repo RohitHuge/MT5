@@ -116,10 +116,37 @@ public:
 
    void Enable(bool on)
    {
-      if(on && m_fault) { Print("OCO: enable refused while fault is latched"); return; }
+      if(on && m_fault) { Print("OCO: enable refused while fault is latched; POST /strategy/reset first"); return; }
       m_enabled = on;
       if(!on && m_state == OCO_WAITING) m_state = OCO_DISARMED;
       if(on  && m_state == OCO_DISARMED) m_state = OCO_WAITING;
+   }
+
+   // Explicit escape hatch: clear a latched fault. Refused while the broker
+   // still shows our exposure, because only a human should resolve that.
+   bool ResetFault(string &err)
+   {
+      err = "";
+      ReconcilePositions();
+      int pending = CountPending();
+      if(m_trade.active || pending > 0)
+      {
+         err = "cannot reset: strategy still has " +
+               (m_trade.active ? "an open position" : IntegerToString(pending) + " pending order(s)");
+         return false;
+      }
+      m_fault           = false;
+      m_enabled         = false;
+      m_cancel_required = false;
+      m_first_fill_order = 0;
+      m_last_error      = "";
+      m_pending_exit    = "";
+      m_pending_since   = 0;
+      m_legs[0].active  = false;
+      m_legs[1].active  = false;
+      m_state           = OCO_DISARMED;
+      Print("OCO: fault cleared via reset; strategy disarmed");
+      return true;
    }
 
    //------------------------------------------------------------------
@@ -212,6 +239,18 @@ public:
    bool   IsEnabled()  { return m_enabled; }
    string LastError()  { return m_last_error; }
    int    ClosedCount() const { return ArraySize(m_closed); }
+   int    SessionFilter()     { return (int)m_cfg.session_filter; }
+
+   // Expose the same windows SessionAllowed() uses, so the dashboard cannot
+   // drift from the strategy's own definition.
+   void SessionState(int &hour_utc, bool &london, bool &ny)
+   {
+      MqlDateTime dt;
+      TimeToStruct(TimeGMT(), dt);
+      hour_utc = dt.hour;
+      london   = (hour_utc >= 7  && hour_utc < 16);
+      ny       = (hour_utc >= 12 && hour_utc < 21);
+   }
 
    //------------------------------------------------------------------
    // optimization support (MT5 genetic/complete sweep)
@@ -711,8 +750,20 @@ private:
             Print("OCO: entry deferred (retryable): ", m_last_error);
             return;
          }
+
+         // One leg failed after the other was placed. If the surviving leg is
+         // removed cleanly the account is flat, so this is recoverable too -
+         // a fault here would need a manual restart for no exposure at all.
          m_cancel_required = true;
-         CancelAllPending();
+         bool cleared = CancelAllPending();
+         if(cleared && !m_trade.active && CountPending() == 0)
+         {
+            m_cancel_required = false;
+            m_state = OCO_WAITING;
+            Print("OCO: partial placement cleaned up, account flat; retrying next bar: ", m_last_error);
+            return;
+         }
+
          Fault("incomplete OCO placement; entries halted, inspect broker state");
          return;
       }
@@ -1017,6 +1068,8 @@ private:
          case TRADE_RETCODE_REQUOTE:           // 10004
          case TRADE_RETCODE_REJECT:            // 10006
          case TRADE_RETCODE_TIMEOUT:           // 10012
+         case TRADE_RETCODE_INVALID_PRICE:     // 10015  price moved during placement
+         case TRADE_RETCODE_INVALID_STOPS:     // 10016  stops too close to market
          case TRADE_RETCODE_TRADE_DISABLED:    // 10017
          case TRADE_RETCODE_MARKET_CLOSED:     // 10018
          case TRADE_RETCODE_PRICE_CHANGED:     // 10020
@@ -1078,6 +1131,10 @@ private:
       req.action = TRADE_ACTION_REMOVE;
       req.order  = ticket;
       bool ok = OrderSend(req, res);
+      // 10013 means the order is already gone (filled or cancelled elsewhere).
+      // That is the normal outcome when the sibling fills first, not an error.
+      if(res.retcode == TRADE_RETCODE_INVALID)
+         return !OrderSelect(ticket);
       if(!ok || (res.retcode != TRADE_RETCODE_DONE && res.retcode != TRADE_RETCODE_PLACED))
          Print("OCO: cancel failed ticket=", ticket, " retcode=", res.retcode, " error=", GetLastError(), " ", res.comment);
       return !OrderSelect(ticket);

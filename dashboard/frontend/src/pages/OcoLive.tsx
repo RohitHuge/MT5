@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { clsx } from 'clsx'
-import { Power, PowerOff, RefreshCw, Save } from 'lucide-react'
+import { Power, PowerOff, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import { EmptyState, ErrorState, LoadingState, Section } from '../components/StateViews'
 import { getJson, postJson } from '../lib/api'
 import { errorMessage } from '../lib/errors'
@@ -10,6 +10,7 @@ import type {
   OcoConfig,
   OcoConfigResponse,
   OcoEventList,
+  OcoSessionResponse,
   OcoStateResponse,
   OcoTradeList,
 } from '../types/api'
@@ -73,6 +74,83 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: str
   )
 }
 
+const IST_OFFSET_MIN = 5 * 60 + 30
+
+/** Minutes until the next open/close boundary for a UTC session window. */
+function minutesUntilBoundary(nowUtcMin: number, openUtc: number, closeUtc: number): number {
+  const open = openUtc * 60
+  const close = closeUtc * 60
+  const isOpen = nowUtcMin >= open && nowUtcMin < close
+  const next = isOpen ? close : open
+  const delta = next - nowUtcMin
+  return delta > 0 ? delta : delta + 24 * 60
+}
+
+function formatDuration(totalMinutes: number): string {
+  const h = Math.floor(totalMinutes / 60)
+  const m = totalMinutes % 60
+  return h > 0 ? `${h}h ${m}m` : `${m}m`
+}
+
+function SessionClock({ data }: { data: OcoSessionResponse }) {
+  const [nowMinUtc, setNowMinUtc] = useState(() => {
+    const d = new Date()
+    return d.getUTCHours() * 60 + d.getUTCMinutes()
+  })
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const d = new Date()
+      setNowMinUtc(d.getUTCHours() * 60 + d.getUTCMinutes())
+    }, 30_000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const istTotal = (nowMinUtc + IST_OFFSET_MIN) % (24 * 60)
+  const istLabel = `${String(Math.floor(istTotal / 60)).padStart(2, '0')}:${String(istTotal % 60).padStart(2, '0')}`
+  const utcLabel = `${String(Math.floor(nowMinUtc / 60)).padStart(2, '0')}:${String(nowMinUtc % 60).padStart(2, '0')}`
+
+  return (
+    <Section
+      title="Sessions"
+      subtitle={`Now ${istLabel} IST · ${utcLabel} UTC`}
+      actions={
+        <span className="rounded border border-border px-2 py-1 text-[10px] tracking-wide text-muted uppercase">
+          filter: {data.filter}
+        </span>
+      }
+    >
+      <div className="flex flex-col gap-2">
+        {data.sessions.map((s) => {
+          const until = minutesUntilBoundary(nowMinUtc, s.open_hour_utc, s.close_hour_utc)
+          return (
+            <div
+              key={s.name}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border bg-bg px-3 py-2"
+            >
+              <span className="text-xs font-medium text-slate-200">{s.name}</span>
+              <span
+                className={clsx(
+                  'rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase',
+                  s.open ? 'bg-pos/15 text-pos' : 'bg-muted/15 text-muted',
+                )}
+              >
+                {s.open ? 'open' : 'closed'}
+              </span>
+              <span className="text-[11px] text-muted">
+                {s.open ? 'closes in' : 'opens in'} {formatDuration(until)}
+              </span>
+              <span className="ml-auto text-[11px] tabular-nums text-muted">
+                {s.open_ist}–{s.close_ist} IST
+              </span>
+            </div>
+          )
+        })}
+      </div>
+    </Section>
+  )
+}
+
 export function OcoLive() {
   const queryClient = useQueryClient()
   const [config, setConfig] = useState<OcoConfig | null>(null)
@@ -105,6 +183,13 @@ export function OcoLive() {
     retry: false,
   })
 
+  const sessionsQuery = useQuery({
+    queryKey: ['oco-sessions'],
+    queryFn: () => getJson<OcoSessionResponse>('/api/oco/sessions'),
+    refetchInterval: 30_000,
+    retry: false,
+  })
+
   useEffect(() => {
     if (configQuery.data?.config) setConfig(configQuery.data.config)
   }, [configQuery.data])
@@ -129,6 +214,19 @@ export function OcoLive() {
     },
   })
 
+  const resetFault = useMutation({
+    mutationFn: () => postJson<Record<string, unknown>>('/api/oco/control/reset', {}),
+    onSuccess: (result) => {
+      setNotice(
+        result?.ok
+          ? 'Fault cleared — strategy disarmed'
+          : String(result?.error ?? 'Reset refused'),
+      )
+      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+      void queryClient.invalidateQueries({ queryKey: ['oco-events'] })
+    },
+  })
+
   const state = stateQuery.data?.state ?? null
   const trades = tradesQuery.data?.trades ?? []
   const events = eventsQuery.data?.events ?? []
@@ -142,7 +240,7 @@ export function OcoLive() {
             The OCO EA runs on the MT5 VPS. This page is a control/telemetry proxy.
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -150,10 +248,20 @@ export function OcoLive() {
               void tradesQuery.refetch()
               void eventsQuery.refetch()
               void configQuery.refetch()
+              void sessionsQuery.refetch()
             }}
             className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-accent"
           >
             <RefreshCw size={13} /> Refresh
+          </button>
+          <button
+            type="button"
+            disabled={resetFault.isPending || state?.state !== 'ERROR'}
+            title="Clear a latched fault when the account is flat"
+            onClick={() => resetFault.mutate()}
+            className="inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw size={13} /> {resetFault.isPending ? 'Resetting…' : 'Reset fault'}
           </button>
           <button
             type="button"
@@ -187,9 +295,11 @@ export function OcoLive() {
         </div>
       )}
 
+      {sessionsQuery.data && <SessionClock data={sessionsQuery.data} />}
+
       {stateQuery.isSuccess && (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
             <Stat label="State" value={state?.state ?? '—'} tone={stateTone(state?.state)} />
             <Stat label="Enabled" value={state?.enabled ? 'yes' : 'no'} />
             <Stat label="EA live" value={stateQuery.data?.ea_live ? 'yes' : 'no'} />
@@ -201,32 +311,54 @@ export function OcoLive() {
           <div className="grid gap-4 lg:grid-cols-2">
             <Section title="Pending legs" subtitle="OCO pair currently working">
               {state && state.legs.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-border text-left text-[10px] tracking-wider text-muted uppercase">
-                        <th className="py-2 pr-3 font-medium">Type</th>
-                        <th className="py-2 pr-3 text-right font-medium">Ticket</th>
-                        <th className="py-2 pr-3 text-right font-medium">Price</th>
-                        <th className="py-2 pr-3 text-right font-medium">SL</th>
-                        <th className="py-2 pr-3 text-right font-medium">TP</th>
-                        <th className="py-2 text-right font-medium">Lots</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {state.legs.map((leg) => (
-                        <tr key={`${leg.ticket}-${leg.type}`} className="border-b border-border/60 last:border-0">
-                          <td className="py-2 pr-3 text-slate-200">{leg.type}</td>
-                          <td className="py-2 pr-3 text-right tabular-nums text-muted">{leg.ticket}</td>
-                          <td className="py-2 pr-3 text-right tabular-nums">{leg.price.toFixed(2)}</td>
-                          <td className="py-2 pr-3 text-right tabular-nums">{leg.sl.toFixed(2)}</td>
-                          <td className="py-2 pr-3 text-right tabular-nums">{leg.tp.toFixed(2)}</td>
-                          <td className="py-2 text-right tabular-nums">{leg.lots.toFixed(2)}</td>
+                <>
+                  {/* mobile: stacked cards, avoids a 6-column horizontal scroll */}
+                  <div className="flex flex-col gap-2 sm:hidden">
+                    {state.legs.map((leg) => (
+                      <div
+                        key={`${leg.ticket}-${leg.type}`}
+                        className="rounded-md border border-border bg-bg px-3 py-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-medium text-slate-200">{leg.type}</span>
+                          <span className="text-xs tabular-nums text-muted">{leg.lots.toFixed(2)} lots</span>
+                        </div>
+                        <div className="mt-1 grid grid-cols-3 gap-2 text-[11px] tabular-nums text-muted">
+                          <span>P {leg.price.toFixed(2)}</span>
+                          <span>SL {leg.sl.toFixed(2)}</span>
+                          <span>TP {leg.tp.toFixed(2)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="hidden overflow-x-auto sm:block">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-border text-left text-[10px] tracking-wider text-muted uppercase">
+                          <th className="py-2 pr-3 font-medium">Type</th>
+                          <th className="py-2 pr-3 text-right font-medium">Ticket</th>
+                          <th className="py-2 pr-3 text-right font-medium">Price</th>
+                          <th className="py-2 pr-3 text-right font-medium">SL</th>
+                          <th className="py-2 pr-3 text-right font-medium">TP</th>
+                          <th className="py-2 text-right font-medium">Lots</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {state.legs.map((leg) => (
+                          <tr key={`${leg.ticket}-${leg.type}`} className="border-b border-border/60 last:border-0">
+                            <td className="py-2 pr-3 text-slate-200">{leg.type}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums text-muted">{leg.ticket}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums">{leg.price.toFixed(2)}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums">{leg.sl.toFixed(2)}</td>
+                            <td className="py-2 pr-3 text-right tabular-nums">{leg.tp.toFixed(2)}</td>
+                            <td className="py-2 text-right tabular-nums">{leg.lots.toFixed(2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               ) : (
                 <EmptyState title="No pending legs" hint="The strategy is waiting for a cycle." />
               )}
@@ -265,7 +397,7 @@ export function OcoLive() {
 
       <Section
         title="Configuration"
-        subtitle="Changes are sent to the EA and persisted. force=true is used, so changes apply even mid-cycle."
+        subtitle="Applied to the live EA immediately (force=true)."
         actions={
           <button
             type="button"

@@ -809,6 +809,16 @@ def api_oco_disable():
     return _oco_proxy("POST", "/control/disable", timeout=15.0)
 
 
+@app.post("/api/oco/control/reset")
+def api_oco_reset():
+    return _oco_proxy("POST", "/control/reset", timeout=15.0)
+
+
+@app.get("/api/oco/sessions")
+def api_oco_sessions():
+    return _oco_proxy("GET", "/sessions", timeout=8.0)
+
+
 @app.get("/api/oco/trades")
 def api_oco_trades(limit: int = 100, offset: int = 0):
     return _oco_proxy("GET", f"/trades?limit={int(limit)}&offset={int(offset)}", timeout=10.0)

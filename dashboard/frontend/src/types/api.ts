@@ -411,6 +411,23 @@ export interface OcoStateResponse {
   updated_at: string | null
 }
 
+export interface OcoSessionWindow {
+  name: string
+  open_hour_utc: number
+  close_hour_utc: number
+  open_ist: string
+  close_ist: string
+  open: boolean
+}
+
+export interface OcoSessionResponse {
+  now_hour_utc: number
+  now_utc: string
+  now_ist: string
+  filter: string
+  sessions: OcoSessionWindow[]
+}
+
 export type OcoConfigValue = number | boolean | string
 export type OcoConfig = Record<string, OcoConfigValue>
 

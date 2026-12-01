@@ -212,6 +212,26 @@ def control_disable() -> Any:
     return _control(False)
 
 
+@app.post("/control/reset")
+def control_reset() -> Any:
+    """Clear a latched fault. Refused by the EA while it still has exposure."""
+    try:
+        result = _ea.reset()
+    except EaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.log_event("info", "reset", result)
+    return result
+
+
+@app.get("/sessions")
+def sessions() -> Any:
+    """Session windows as computed by the EA (single source of truth)."""
+    try:
+        return _ea.sessions()
+    except EaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/trades")
 def trades(limit: int = 100, offset: int = 0) -> dict[str, Any]:
     return {"trades": db.get_trades(limit=limit, offset=offset)}
