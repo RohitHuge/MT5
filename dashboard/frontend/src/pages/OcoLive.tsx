@@ -92,14 +92,6 @@ function formatDuration(totalMinutes: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`
 }
 
-const SESSION_FILTER_LABELS: Record<string, string> = {
-  '0': 'All sessions',
-  '1': 'London + NY',
-  '2': 'NY only',
-  '3': 'London only',
-  '4': 'Off (no new cycles)',
-}
-
 type GateState = {
   trading: boolean
   headline: string
@@ -173,7 +165,15 @@ function describeGate(
   }
 }
 
-function SessionClock({ data }: { data: OcoSessionResponse }) {
+function SessionClock({
+  data,
+  onFilterChange,
+  pending,
+}: {
+  data: OcoSessionResponse
+  onFilterChange: (value: number) => void
+  pending: boolean
+}) {
   const [nowMinUtc, setNowMinUtc] = useState(() => {
     const d = new Date()
     return d.getUTCHours() * 60 + d.getUTCMinutes()
@@ -198,9 +198,23 @@ function SessionClock({ data }: { data: OcoSessionResponse }) {
       title="Sessions"
       subtitle={`Now ${istLabel} IST · ${utcLabel} UTC`}
       actions={
-        <span className="rounded border border-border px-2 py-1 text-[10px] tracking-wide text-muted uppercase">
-          {SESSION_FILTER_LABELS[data.filter] ?? `filter ${data.filter}`}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="hidden text-[10px] tracking-wide text-muted uppercase sm:inline">
+            Filter
+          </span>
+          <select
+            value={Number(data.filter)}
+            disabled={pending}
+            onChange={(event) => onFilterChange(Number(event.target.value))}
+            className="rounded border border-border bg-bg px-2 py-1 text-[11px] text-slate-200 outline-none transition-colors focus:border-accent/60 disabled:opacity-50"
+          >
+            {SESSION_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
       }
     >
       <div
@@ -331,6 +345,22 @@ export function OcoLive() {
     },
   })
 
+  // Session filter changes apply on their own - no need to press Save config.
+  const setSessionFilter = useMutation({
+    mutationFn: (value: number) =>
+      postJson<Record<string, unknown>>('/api/oco/config', { session_filter: value, force: true }),
+    onSuccess: (result, value) => {
+      const label = SESSION_OPTIONS.find((o) => o.value === value)?.label ?? String(value)
+      setNotice(
+        result?.ok ? `Session filter set to ${label}` : String(result?.error ?? 'Filter change failed'),
+      )
+      setConfig((prev) => (prev ? { ...prev, session_filter: value } : prev))
+      void queryClient.invalidateQueries({ queryKey: ['oco-config'] })
+      void queryClient.invalidateQueries({ queryKey: ['oco-sessions'] })
+      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+    },
+  })
+
   const resetFault = useMutation({
     mutationFn: () => postJson<Record<string, unknown>>('/api/oco/control/reset', {}),
     onSuccess: (result) => {
@@ -412,7 +442,13 @@ export function OcoLive() {
         </div>
       )}
 
-      {sessionsQuery.data && <SessionClock data={sessionsQuery.data} />}
+      {sessionsQuery.data && (
+        <SessionClock
+          data={sessionsQuery.data}
+          pending={setSessionFilter.isPending}
+          onFilterChange={(value) => setSessionFilter.mutate(value)}
+        />
+      )}
 
       {stateQuery.isSuccess && (
         <>
