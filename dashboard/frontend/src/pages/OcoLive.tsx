@@ -92,6 +92,87 @@ function formatDuration(totalMinutes: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`
 }
 
+const SESSION_FILTER_LABELS: Record<string, string> = {
+  '0': 'All sessions',
+  '1': 'London + NY',
+  '2': 'NY only',
+  '3': 'London only',
+  '4': 'Off (no new cycles)',
+}
+
+type GateState = {
+  trading: boolean
+  headline: string
+  detail: string
+  tone: 'pos' | 'accent' | 'muted' | 'neg'
+}
+
+/** Translate the EA's session windows + filter into a plain-language gate. */
+function describeGate(
+  filter: string,
+  sessions: OcoSessionResponse['sessions'],
+  nowMinUtc: number,
+): GateState {
+  if (filter === '4') {
+    return {
+      trading: false,
+      headline: 'Paused by session filter',
+      detail: 'Filter is set to Off — no new cycles will be armed.',
+      tone: 'neg',
+    }
+  }
+  if (filter === '0') {
+    return {
+      trading: true,
+      headline: 'Trading 24 hours',
+      detail: 'No session restriction. Windows below are for reference only.',
+      tone: 'pos',
+    }
+  }
+
+  const allowed =
+    filter === '1'
+      ? sessions.filter((s) => s.name === 'London' || s.name === 'NewYork')
+      : filter === '2'
+        ? sessions.filter((s) => s.name === 'NewYork')
+        : sessions.filter((s) => s.name === 'London')
+
+  const openNow = allowed.find((s) => s.open)
+  if (openNow) {
+    const until = minutesUntilBoundary(nowMinUtc, openNow.open_hour_utc, openNow.close_hour_utc)
+    return {
+      trading: true,
+      headline: `${openNow.name} is open`,
+      detail: `New cycles allowed. This window closes in ${formatDuration(until)}.`,
+      tone: 'pos',
+    }
+  }
+
+  const next = allowed
+    .map((s) => ({
+      name: s.name,
+      mins: minutesUntilBoundary(nowMinUtc, s.open_hour_utc, s.close_hour_utc),
+      openIst: s.open_ist,
+    }))
+    .sort((a, b) => a.mins - b.mins)[0]
+
+  if (!next) {
+    return {
+      trading: false,
+      headline: 'No session selected',
+      detail: 'The filter excludes every window.',
+      tone: 'muted',
+    }
+  }
+
+  return {
+    trading: false,
+    headline: `Waiting for ${next.name}`,
+    detail: `New cycles resume in ${formatDuration(next.mins)} at ${next.openIst} IST.`,
+    tone: 'accent',
+  }
+}
+
 function SessionClock({ data }: { data: OcoSessionResponse }) {
   const [nowMinUtc, setNowMinUtc] = useState(() => {
     const d = new Date()
@@ -110,16 +191,52 @@ function SessionClock({ data }: { data: OcoSessionResponse }) {
   const istLabel = `${String(Math.floor(istTotal / 60)).padStart(2, '0')}:${String(istTotal % 60).padStart(2, '0')}`
   const utcLabel = `${String(Math.floor(nowMinUtc / 60)).padStart(2, '0')}:${String(nowMinUtc % 60).padStart(2, '0')}`
 
+  const gate = describeGate(data.filter, data.sessions, nowMinUtc)
+
   return (
     <Section
       title="Sessions"
       subtitle={`Now ${istLabel} IST · ${utcLabel} UTC`}
       actions={
         <span className="rounded border border-border px-2 py-1 text-[10px] tracking-wide text-muted uppercase">
-          filter: {data.filter}
+          {SESSION_FILTER_LABELS[data.filter] ?? `filter ${data.filter}`}
         </span>
       }
     >
+      <div
+        className={clsx(
+          'mb-3 rounded-md border px-3 py-2',
+          gate.tone === 'pos' && 'border-pos/40 bg-pos/10',
+          gate.tone === 'accent' && 'border-accent/40 bg-accent/10',
+          gate.tone === 'neg' && 'border-neg/40 bg-neg/10',
+          gate.tone === 'muted' && 'border-border bg-bg',
+        )}
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className={clsx(
+              'h-1.5 w-1.5 rounded-full',
+              gate.tone === 'pos' && 'bg-pos',
+              gate.tone === 'accent' && 'bg-accent',
+              gate.tone === 'neg' && 'bg-neg',
+              gate.tone === 'muted' && 'bg-muted',
+            )}
+          />
+          <span
+            className={clsx(
+              'text-xs font-semibold',
+              gate.tone === 'pos' && 'text-pos',
+              gate.tone === 'accent' && 'text-accent',
+              gate.tone === 'neg' && 'text-neg',
+              gate.tone === 'muted' && 'text-slate-200',
+            )}
+          >
+            {gate.headline}
+          </span>
+        </div>
+        <p className="mt-1 text-[11px] text-muted">{gate.detail}</p>
+      </div>
+
       <div className="flex flex-col gap-2">
         {data.sessions.map((s) => {
           const until = minutesUntilBoundary(nowMinUtc, s.open_hour_utc, s.close_hour_utc)
