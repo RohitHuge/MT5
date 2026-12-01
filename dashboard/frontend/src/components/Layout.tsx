@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   LayoutDashboard,
@@ -10,6 +10,8 @@ import {
   Activity,
   ChevronDown,
   ChevronRight,
+  Menu,
+  X,
 } from 'lucide-react'
 import { MT5StatusBadge } from './MT5StatusBadge'
 import { AccountSummary } from './AccountSummary'
@@ -43,6 +45,14 @@ function navClass(isActive: boolean) {
 export function Layout() {
   useAccountStatus()
   const [strategiesOpen, setStrategiesOpen] = useState(true)
+  const [navOpen, setNavOpen] = useState(false)
+  const { pathname } = useLocation()
+
+  // Close the mobile drawer on navigation.
+  useEffect(() => {
+    setNavOpen(false)
+  }, [pathname])
+
   const { data: strategiesData } = useQuery({
     queryKey: ['strategies-list'],
     queryFn: () => getJson<{ name: string; display_name: string }[]>('/api/strategies'),
@@ -56,16 +66,45 @@ export function Layout() {
 
   return (
     <div className="flex h-full min-h-screen flex-col">
-      <header className="sticky top-0 z-20 flex h-14 items-center gap-6 border-b border-border bg-surface px-4">
-        <span className="text-base font-bold whitespace-nowrap">MT5 Platform</span>
-        <MT5StatusBadge />
-        <div className="ml-auto">
+      <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border bg-surface px-3 sm:gap-6 sm:px-4">
+        <button
+          type="button"
+          onClick={() => setNavOpen((v) => !v)}
+          aria-label={navOpen ? 'Close navigation' : 'Open navigation'}
+          aria-expanded={navOpen}
+          className="-ml-1 rounded-md p-2 text-muted transition-colors hover:bg-white/5 hover:text-slate-200 lg:hidden"
+        >
+          {navOpen ? <X size={18} /> : <Menu size={18} />}
+        </button>
+
+        <span className="text-sm font-bold whitespace-nowrap sm:text-base">MT5 Platform</span>
+        <div className="hidden sm:block">
+          <MT5StatusBadge />
+        </div>
+        <div className="ml-auto min-w-0">
           <AccountSummary />
         </div>
       </header>
 
+      {/* mobile scrim */}
+      {navOpen && (
+        <div
+          className="fixed inset-0 top-14 z-20 bg-black/60 lg:hidden"
+          onClick={() => setNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       <div className="flex flex-1">
-        <aside className="w-52 shrink-0 border-r border-border bg-[#141721] p-3">
+        <aside
+          className={[
+            'z-20 w-52 shrink-0 border-r border-border bg-[#141721] p-3',
+            // drawer on small screens, static column from lg up
+            'fixed top-14 bottom-0 left-0 overflow-y-auto transition-transform',
+            navOpen ? 'translate-x-0' : '-translate-x-full',
+            'lg:static lg:top-0 lg:translate-x-0 lg:overflow-visible',
+          ].join(' ')}
+        >
           <nav className="flex flex-col gap-1">
             {NAV.slice(0, 3).map(({ to, label, icon: Icon }) => (
               <NavLink
@@ -122,7 +161,7 @@ export function Layout() {
           </nav>
         </aside>
 
-        <main className="flex-1 overflow-x-auto p-6">
+        <main className="min-w-0 flex-1 overflow-x-auto p-3 sm:p-4 lg:p-6">
           <Outlet />
         </main>
       </div>

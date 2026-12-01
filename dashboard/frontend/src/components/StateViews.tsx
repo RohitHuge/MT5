@@ -86,14 +86,14 @@ interface SectionProps {
 export function Section({ title, subtitle, actions, children, className }: SectionProps) {
   return (
     <section className={clsx('rounded-md border border-border bg-surface', className)}>
-      <div className="flex items-start gap-3 border-b border-border px-4 py-3">
+      <div className="flex items-start gap-2 border-b border-border px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
-          {subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}
+          <h2 className="text-xs font-semibold text-slate-100 sm:text-sm">{title}</h2>
+          {subtitle && <p className="mt-0.5 text-[11px] leading-snug text-muted sm:text-xs">{subtitle}</p>}
         </div>
         {actions && <div className="ml-auto shrink-0">{actions}</div>}
       </div>
-      <div className="p-4">{children}</div>
+      <div className="p-3 sm:p-4">{children}</div>
     </section>
   )
 }

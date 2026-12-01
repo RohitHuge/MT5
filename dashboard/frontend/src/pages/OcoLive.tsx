@@ -65,9 +65,14 @@ function stateTone(state: string | undefined): string {
 
 function Stat({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="rounded-md border border-border bg-bg px-3 py-2">
-      <div className="text-[10px] tracking-wide text-muted uppercase">{label}</div>
-      <div className={clsx('mt-0.5 text-sm font-medium tabular-nums', tone ?? 'text-slate-200')}>
+    <div className="rounded-md border border-border bg-bg px-2 py-1.5 sm:px-3 sm:py-2">
+      <div className="text-[9px] tracking-wide text-muted uppercase sm:text-[10px]">{label}</div>
+      <div
+        className={clsx(
+          'mt-0.5 text-xs font-medium tabular-nums sm:text-sm',
+          tone ?? 'text-slate-200',
+        )}
+      >
         {value}
       </div>
     </div>
@@ -379,11 +384,11 @@ export function OcoLive() {
   const events = eventsQuery.data?.events ?? []
 
   return (
-    <div className="flex flex-col gap-6">
-      <header className="flex flex-wrap items-end gap-3">
+    <div className="flex flex-col gap-3 sm:gap-4 lg:gap-6">
+      <header className="flex flex-wrap items-end gap-2 sm:gap-3">
         <div>
-          <h1 className="text-lg font-semibold">OCO Live</h1>
-          <p className="mt-0.5 text-xs text-muted">
+          <h1 className="text-base font-semibold sm:text-lg">OCO Live</h1>
+          <p className="mt-0.5 hidden text-xs text-muted sm:block">
             The OCO EA runs on the MT5 VPS. This page is a control/telemetry proxy.
           </p>
         </div>
