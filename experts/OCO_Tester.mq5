@@ -27,6 +27,7 @@
 //--- control --------------------------------------------------------
 input bool             InpEnabled            = false;     // Explicit enable required
 input int              InpPort               = 8002;      // HTTP control port (unused in tester)
+input bool             InpLoadSavedConfig    = false;     // Never in tester: inputs are the optimizer
 
 //--- core -----------------------------------------------------------
 input long             InpMagic              = 234100;    // Magic number
@@ -59,6 +60,8 @@ input int              InpPendingExpiryBars  = 1;
 
 //--- cycle / filters ------------------------------------------------
 input int              InpCooldownBars       = 0;
+input bool             InpArmOnClose        = false;   // Re-arm immediately when a trade closes
+input int              InpMaxCyclesPerBar   = 3;       // Arm-on-close cap per bar (0 = off)
 input ENUM_OCO_SESSION InpSessionFilter      = OCO_SESS_ALL;
 input bool             InpTrendFilter        = false;
 input int              InpEmaFast            = 8;
@@ -97,6 +100,8 @@ void ApplyInputs(StrategyConfig &cfg)
    cfg.max_holding_bars        = InpMaxHoldingBars;
    cfg.pending_expiry_bars     = InpPendingExpiryBars;
    cfg.cooldown_bars           = InpCooldownBars;
+   cfg.arm_on_close            = InpArmOnClose;
+   cfg.max_cycles_per_bar      = InpMaxCyclesPerBar;
    cfg.session_filter          = InpSessionFilter;
    cfg.trend_filter            = InpTrendFilter;
    cfg.ema_fast                = InpEmaFast;
@@ -111,8 +116,40 @@ int OnInit()
    g_config.SetDefaults();
    ApplyInputs(g_config);
 
-   // Inputs are authoritative: old FILE_COMMON settings may use incompatible units.
-   Print("OCO: startup uses EA inputs; persisted oco_config.ini is not loaded");
+   // Identical block to OCO_Strategy.mq5. In the tester InpLoadSavedConfig is
+   // false and MQL_TESTER is true, so inputs (the optimizer) always win.
+   if(InpLoadSavedConfig && !MQLInfoInteger(MQL_TESTER))
+   {
+      StrategyConfig saved;
+      saved.SetDefaults();
+      if(saved.Load())
+      {
+         string load_err = "";
+         if(!saved.Validate(load_err))
+         {
+            Print("OCO: oco_config.ini rejected (", load_err, "); using EA inputs");
+         }
+         else if(saved.pip_points != g_config.pip_points)
+         {
+            Print("OCO: oco_config.ini has pip_points=", saved.pip_points,
+                  " but inputs say ", g_config.pip_points, "; using EA inputs");
+         }
+         else
+         {
+            saved.magic = InpMagic;   // ownership must match the running EA
+            g_config = saved;
+            Print("OCO: loaded persisted config from oco_config.ini");
+         }
+      }
+      else
+      {
+         Print("OCO: no oco_config.ini yet; seeding from EA inputs");
+      }
+   }
+   else
+   {
+      Print("OCO: startup uses EA inputs (persisted config not loaded)");
+   }
 
    string err = "";
    if(!g_config.Validate(err))

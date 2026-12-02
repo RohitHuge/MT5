@@ -39,7 +39,8 @@ enum ENUM_OCO_REF
    OCO_REF_MIDPOINT,
    OCO_REF_VWAP,
    OCO_REF_PREV_MID,
-   OCO_REF_CURRENT_OPEN
+   OCO_REF_CURRENT_OPEN,
+   OCO_REF_LIVE_MID      // live bid/ask midpoint at arm time (no bar dependency)
 };
 
 struct OcoLeg

@@ -39,6 +39,8 @@ struct StrategyConfig
 
    // cycle control
    int                cooldown_bars;
+   bool               arm_on_close;        // re-arm immediately when a trade closes
+   int                max_cycles_per_bar;  // safety cap for arm_on_close (0 = unlimited)
    ENUM_OCO_SESSION   session_filter;
    bool               trend_filter;
    int                ema_fast;
@@ -74,6 +76,8 @@ struct StrategyConfig
       pending_expiry_bars    = 1;
 
       cooldown_bars          = 0;
+      arm_on_close           = false;
+      max_cycles_per_bar     = 3;
       session_filter         = OCO_SESS_ALL;
       trend_filter           = false;
       ema_fast               = 8;
@@ -90,7 +94,7 @@ struct StrategyConfig
       if(magic <= 0)                 { err = "magic must be > 0"; return false; }
       if(lots <= 0)                  { err = "lots must be > 0"; return false; }
       if(pip_points <= 0)            { err = "pip_points must be > 0"; return false; }
-      if(reference_method < OCO_REF_LAST_CLOSE || reference_method > OCO_REF_CURRENT_OPEN)
+      if(reference_method < OCO_REF_LAST_CLOSE || reference_method > OCO_REF_LIVE_MID)
                                      { err = "invalid reference_method"; return false; }
       if(distance_pips <= 0)         { err = "distance_pips must be > 0"; return false; }
       if(initial_sl_pips <= 0)       { err = "initial_sl_pips must be > 0"; return false; }
@@ -107,6 +111,7 @@ struct StrategyConfig
       if(max_holding_bars < 0)       { err = "max_holding_bars must be >= 0"; return false; }
       if(pending_expiry_bars <= 0)   { err = "pending_expiry_bars must be > 0"; return false; }
       if(cooldown_bars < 0)          { err = "cooldown_bars must be >= 0"; return false; }
+      if(max_cycles_per_bar < 0)     { err = "max_cycles_per_bar must be >= 0"; return false; }
       if(ema_fast <= 0 || ema_slow <= 0 || ema_fast >= ema_slow)
                                      { err = "ema_fast must be > 0 and < ema_slow"; return false; }
       if(min_atr_pips < 0)           { err = "min_atr_pips must be >= 0"; return false; }
@@ -165,6 +170,8 @@ struct StrategyConfig
       WriteKV(h, "max_holding_bars",          IntegerToString(max_holding_bars));
       WriteKV(h, "pending_expiry_bars",       IntegerToString(pending_expiry_bars));
       WriteKV(h, "cooldown_bars",             IntegerToString(cooldown_bars));
+      WriteKV(h, "arm_on_close",              IntegerToString(arm_on_close ? 1 : 0));
+      WriteKV(h, "max_cycles_per_bar",        IntegerToString(max_cycles_per_bar));
       WriteKV(h, "session_filter",            IntegerToString((int)session_filter));
       WriteKV(h, "trend_filter",              trend_filter ? "1" : "0");
       WriteKV(h, "ema_fast",                  IntegerToString(ema_fast));
@@ -202,6 +209,8 @@ struct StrategyConfig
       else if(k == "max_holding_bars")     max_holding_bars = (int)StringToInteger(value);
       else if(k == "pending_expiry_bars")  pending_expiry_bars = (int)StringToInteger(value);
       else if(k == "cooldown_bars")        cooldown_bars = (int)StringToInteger(value);
+      else if(k == "arm_on_close")         arm_on_close = (StringToInteger(value) != 0);
+      else if(k == "max_cycles_per_bar")   max_cycles_per_bar = (int)StringToInteger(value);
       else if(k == "session_filter")       session_filter = (ENUM_OCO_SESSION)StringToInteger(value);
       else if(k == "trend_filter")         trend_filter = (StringToInteger(value) != 0);
       else if(k == "ema_fast")             ema_fast = (int)StringToInteger(value);

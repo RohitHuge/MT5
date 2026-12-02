@@ -28,6 +28,7 @@ const REFERENCE_OPTIONS = [
   { value: 1, label: 'Midpoint' },
   { value: 2, label: 'VWAP approx' },
   { value: 3, label: 'Previous bar mid' },
+  { value: 4, label: 'Current open' },
 ]
 
 type FieldKind = 'number' | 'bool' | 'session' | 'reference'
@@ -46,6 +47,8 @@ const CONFIG_FIELDS: { key: string; label: string; step?: string; kind?: FieldKi
   { key: 'partial_close_pct', label: 'Partial close %', step: '1' },
   { key: 'max_holding_bars', label: 'Max holding (bars)', step: '1' },
   { key: 'cooldown_bars', label: 'Cooldown (bars)', step: '1' },
+  { key: 'arm_on_close', label: 'Arm on close', kind: 'bool' },
+  { key: 'max_cycles_per_bar', label: 'Max cycles / bar (0 = off)', step: '1' },
   { key: 'session_filter', label: 'Session filter', kind: 'session' },
   { key: 'reference_method', label: 'Reference price', kind: 'reference' },
   { key: 'trend_filter', label: 'EMA trend filter', kind: 'bool' },
@@ -174,10 +177,16 @@ function SessionClock({
   data,
   onFilterChange,
   pending,
+  armOnClose,
+  onArmOnCloseChange,
+  armPending,
 }: {
   data: OcoSessionResponse
   onFilterChange: (value: number) => void
   pending: boolean
+  armOnClose: boolean
+  onArmOnCloseChange: (value: boolean) => void
+  armPending: boolean
 }) {
   const [nowMinUtc, setNowMinUtc] = useState(() => {
     const d = new Date()
@@ -203,10 +212,27 @@ function SessionClock({
       title="Sessions"
       subtitle={`Now ${istLabel} IST · ${utcLabel} UTC`}
       actions={
-        <div className="flex items-center gap-2">
-          <span className="hidden text-[10px] tracking-wide text-muted uppercase sm:inline">
-            Filter
-          </span>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <label
+            className={clsx(
+              'flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] transition-colors',
+              armOnClose
+                ? 'border-accent/50 bg-accent/10 text-accent'
+                : 'border-border bg-bg text-muted',
+              armPending && 'opacity-50',
+            )}
+            title="Place the next OCO pair the moment a trade closes, instead of waiting for the next bar"
+          >
+            <input
+              type="checkbox"
+              className="h-3 w-3"
+              checked={armOnClose}
+              disabled={armPending}
+              onChange={(event) => onArmOnCloseChange(event.target.checked)}
+            />
+            Arm on close
+          </label>
+
           <select
             value={Number(data.filter)}
             disabled={pending}
@@ -366,6 +392,22 @@ export function OcoLive() {
     },
   })
 
+  // Arm-on-close toggles apply on their own - no need to press Save config.
+  const setArmOnClose = useMutation({
+    mutationFn: (value: boolean) =>
+      postJson<Record<string, unknown>>('/api/oco/config', { arm_on_close: value, force: true }),
+    onSuccess: (result, value) => {
+      setNotice(
+        result?.ok
+          ? `Arm on close ${value ? 'enabled' : 'disabled'}`
+          : String(result?.error ?? 'Toggle failed'),
+      )
+      setConfig((prev) => (prev ? { ...prev, arm_on_close: value } : prev))
+      void queryClient.invalidateQueries({ queryKey: ['oco-config'] })
+      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+    },
+  })
+
   const resetFault = useMutation({
     mutationFn: () => postJson<Record<string, unknown>>('/api/oco/control/reset', {}),
     onSuccess: (result) => {
@@ -452,6 +494,9 @@ export function OcoLive() {
           data={sessionsQuery.data}
           pending={setSessionFilter.isPending}
           onFilterChange={(value) => setSessionFilter.mutate(value)}
+          armOnClose={Boolean(config?.arm_on_close)}
+          onArmOnCloseChange={(value) => setArmOnClose.mutate(value)}
+          armPending={setArmOnClose.isPending}
         />
       )}
 

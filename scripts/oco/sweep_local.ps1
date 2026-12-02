@@ -25,6 +25,10 @@ param(
     [double]  $Deposit   = 1000,
     [string]  $Expert    = 'OCO_Tester',
     [switch]  $Force,
+    # arm-on-close A/B: -ReferenceMethod 5 -ArmOnClose true
+    [string]  $ReferenceMethod = '',
+    [string]  $ArmOnClose      = '',
+    [string]  $MaxCyclesPerBar = '',
     [string]  $OutFile   = 'E:\PROJECTS\MT5\oco_sweep.csv'
 )
 
@@ -76,12 +80,16 @@ function New-OcoIni {
         InpTrailTightenAfterBars='0';   InpTrailTightenStepPips='0.0'; InpTrailMinDistancePips='0.0'
         InpHardTpPips='0.0';            InpPartialTpPips='0.0';      InpPartialClosePct='50.0'
         InpMaxHoldingBars='0';          InpPendingExpiryBars='1';    InpCooldownBars='0'
+        InpArmOnClose='false';          InpMaxCyclesPerBar='3'
         InpSessionFilter='0';           InpTrendFilter='false'
         InpEmaFast='8';                 InpEmaSlow='21'
         InpMinAtrPips='0.0';            InpMaxSpreadPoints='0'
         MinTradesPerPass='20'
     }
     foreach ($k in $Overrides.Keys) { $base[$k] = "$($Overrides[$k])" }
+    if ($ReferenceMethod -ne '') { $base['InpReferenceMethod'] = $ReferenceMethod }
+    if ($ArmOnClose -ne '')      { $base['InpArmOnClose']     = $ArmOnClose }
+    if ($MaxCyclesPerBar -ne '') { $base['InpMaxCyclesPerBar'] = $MaxCyclesPerBar }
 
     $L = New-Object System.Collections.Generic.List[string]
     $L.Add('[Tester]')

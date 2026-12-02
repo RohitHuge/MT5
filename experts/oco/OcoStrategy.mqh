@@ -27,6 +27,8 @@ private:
    datetime           m_last_bar_time;
    datetime           m_pending_since;
    datetime           m_cooldown_until;
+   bool               m_arming;            // re-entrancy guard for arm-on-close
+   int                m_cycles_this_bar;   // arm-on-close depth cap
    double             m_pip;
    double             m_atr;
    double             m_atr_pips;
@@ -58,6 +60,8 @@ public:
       m_last_bar_time   = 0;
       m_pending_since   = 0;
       m_cooldown_until  = 0;
+      m_arming          = false;
+      m_cycles_this_bar = 0;
       m_pip             = 0.01;
       m_atr             = 0.0;
       m_atr_pips        = 0.0;
@@ -392,6 +396,8 @@ public:
       s += JInt("max_holding_bars", m_cfg.max_holding_bars) + ",";
       s += JInt("pending_expiry_bars", m_cfg.pending_expiry_bars) + ",";
       s += JInt("cooldown_bars", m_cfg.cooldown_bars) + ",";
+      s += JBool("arm_on_close", m_cfg.arm_on_close) + ",";
+      s += JInt("max_cycles_per_bar", m_cfg.max_cycles_per_bar) + ",";
       s += JInt("session_filter", (long)m_cfg.session_filter) + ",";
       s += JBool("trend_filter", m_cfg.trend_filter) + ",";
       s += JInt("ema_fast", m_cfg.ema_fast) + ",";
@@ -434,6 +440,8 @@ public:
       v = JsonField(body, "max_holding_bars");       if(v != "") c.max_holding_bars = (int)StringToInteger(v);
       v = JsonField(body, "pending_expiry_bars");    if(v != "") c.pending_expiry_bars = (int)StringToInteger(v);
       v = JsonField(body, "cooldown_bars");          if(v != "") c.cooldown_bars = (int)StringToInteger(v);
+      v = JsonField(body, "arm_on_close");           if(v != "") c.arm_on_close = JsonBoolValue(v);
+      v = JsonField(body, "max_cycles_per_bar");     if(v != "") c.max_cycles_per_bar = (int)StringToInteger(v);
       v = JsonField(body, "session_filter");         if(v != "") c.session_filter = (ENUM_OCO_SESSION)StringToInteger(v);
       v = JsonField(body, "trend_filter");           if(v != "") c.trend_filter = JsonBoolValue(v);
       v = JsonField(body, "ema_fast");               if(v != "") c.ema_fast = (int)StringToInteger(v);
@@ -534,6 +542,8 @@ private:
    {
       UpdateIndicators();
 
+      m_cycles_this_bar = 0;
+
       if(m_state == OCO_ACTIVE)
          m_trade.bars_since_peak++;
 
@@ -611,6 +621,16 @@ private:
 
    bool GetReference(double &ref)
    {
+      // Live midpoint is not a candle value: it is where price is right now,
+      // which is what "arm the instant the previous trade closes" needs.
+      if(m_cfg.reference_method == OCO_REF_LIVE_MID)
+      {
+         double b = Bid(), a = Ask();
+         if(b <= 0.0 || a <= 0.0) return false;
+         ref = (b + a) / 2.0;
+         return true;
+      }
+
       MqlRates r[];
       ArraySetAsSeries(r, true);
       int n = CopyRates(_Symbol, PERIOD_M1, 0, MathMax(5, m_cfg.midpoint_bars + 2), r);
@@ -717,6 +737,12 @@ private:
          return;
       }
       m_pending_since = iTime(_Symbol, PERIOD_M1, 0);
+      if(m_cfg.arm_on_close)
+      {
+         // Mid-bar arming must get a full expiry window from NOW; a bar-open
+         // anchor would leave the pair alive for only the rest of this bar.
+         m_pending_since = TimeCurrent();
+      }
       if(m_pending_since <= 0 || TimeCurrent() >= m_pending_since + m_cfg.pending_expiry_bars * 60)
       {
          m_last_error = "entry skipped: candle expiry already reached";
@@ -942,7 +968,41 @@ private:
       m_state           = m_fault ? OCO_ERROR : OCO_CLOSED;
       m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
       m_pending_exit    = "";
+
+      if(m_cfg.arm_on_close && !m_fault && m_enabled && m_cfg.cooldown_bars == 0)
+         TryArmOnClose();
       m_group           = "";
+   }
+
+   // Called from the close paths when arm_on_close is enabled: put the next
+   // OCO pair up immediately instead of waiting for the next bar boundary.
+   void TryArmOnClose()
+   {
+      if(m_arming) return;                 // Arm() can reach this again via reconcile
+      if(!m_enabled || m_fault) return;
+      if(m_trade.active) return;
+      if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED)) return;
+
+      // Depth cap: a fill -> stop -> fill loop would otherwise never end.
+      if(m_cfg.max_cycles_per_bar > 0 && m_cycles_this_bar >= m_cfg.max_cycles_per_bar)
+         return;
+
+      // The sibling stop may still be alive for a few hundred ms after the
+      // fill. Clear it and confirm flat before placing anything new.
+      if(m_cancel_required || CountPending() > 0)
+      {
+         m_cancel_required = true;
+         if(!CancelAllPending()) return;
+      }
+      if(CountPending() > 0) return;
+
+      if(!FiltersPass()) return;
+
+      m_arming = true;
+      m_cycles_this_bar++;
+      m_state = OCO_WAITING;
+      Arm();
+      m_arming = false;
    }
 
    int CountPending()
@@ -1113,6 +1173,9 @@ private:
       m_state           = m_fault ? OCO_ERROR : OCO_CLOSED;
       m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
       m_pending_exit    = "";
+
+      if(m_cfg.arm_on_close && !m_fault && m_enabled && m_cfg.cooldown_bars == 0)
+         TryArmOnClose();
       m_group           = "";
    }
 
