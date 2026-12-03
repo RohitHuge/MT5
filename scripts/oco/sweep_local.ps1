@@ -19,7 +19,9 @@
 
 param(
     [string[]]$Days      = @('2026.11.17'),
-    [string[]]$SlList    = @('30','35','40'),
+    # DistList sets InpDistancePips; if SlList is empty, InpInitialSlPips = dist as well
+    [string[]]$DistList  = @('10'),
+    [string[]]$SlList    = @(),
     [string[]]$ActList   = @('20','25','30'),
     [string[]]$TrailList = @('60','70','80','90','100'),
     [double]  $Deposit   = 1000,
@@ -36,7 +38,7 @@ $ErrorActionPreference = 'Stop'
 
 # When launched with -File, a comma list (e.g. -TrailList 5,10,20) arrives as a
 # single string. Split any such argument into a real array.
-foreach ($__n in 'Days','SlList','ActList','TrailList') {
+foreach ($__n in 'Days','DistList','SlList','ActList','TrailList') {
     $__v = Get-Variable -Name $__n -ValueOnly
     if (@($__v).Count -eq 1 -and "$(@($__v)[0])" -match ',') {
         Set-Variable -Name $__n -Value @("$(@($__v)[0])".Split(','))
@@ -113,13 +115,14 @@ function New-OcoIni {
 
 # --- one run ------------------------------------------------------------------
 function Invoke-One {
-    param([int]$Sl, [int]$Act, [int]$Trail, [string]$From)
+    param([int]$Dist, [int]$Sl, [int]$Act, [int]$Trail, [string]$From)
 
     $To  = ([datetime]::ParseExact($From, 'yyyy.MM.dd', $null)).AddDays(1).ToString('yyyy.MM.dd')
-    $tag = "sl$Sl-act$Act-tr$Trail-$From"
+    $tag = "d$Dist-sl$Sl-act$Act-tr$Trail-$From"
     $ini = Join-Path $DATA "t_$tag.ini"
 
     New-OcoIni @{
+        InpDistancePips        = $Dist
         InpInitialSlPips       = $Sl
         InpTrailActivationPips = $Act
         InpTrailDistancePips   = $Trail
@@ -149,7 +152,7 @@ function Invoke-One {
     $csv = Get-ChildItem $TESTER -Recurse -Filter 'oco_trades.csv' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $csv) {
         return [pscustomobject]@{
-            day=$From; sl=$Sl; act=$Act; trail=$Trail; trades=0; net=0; pf=0
+            day=$From; dist=$Dist; sl=$Sl; act=$Act; trail=$Trail; trades=0; net=0; pf=0
             win_pct=0; breakeven_pct=0; avg_win=0; avg_loss=0; worst=0
             setups=$setups; skipped=$skipped; errors=$errors
         }
@@ -167,7 +170,7 @@ function Invoke-One {
     $be  = if (($aw + [math]::Abs($al)) -ne 0) { [math]::Round(100 * [math]::Abs($al) / ($aw + [math]::Abs($al)), 1) } else { 0 }
 
     [pscustomobject]@{
-        day=$From; sl=$Sl; act=$Act; trail=$Trail; trades=$t.Count
+        day=$From; dist=$Dist; sl=$Sl; act=$Act; trail=$Trail; trades=$t.Count
         net=[math]::Round(($pr | Measure-Object -Sum).Sum, 2); pf=$pf
         win_pct=[math]::Round(100 * $win.Count / [math]::Max(1, $t.Count), 1); breakeven_pct=$be
         avg_win=[math]::Round($aw, 2); avg_loss=[math]::Round($al, 2)
@@ -177,22 +180,28 @@ function Invoke-One {
 }
 
 # --- sweep --------------------------------------------------------------------
-$total = $Days.Count * $SlList.Count * $ActList.Count * $TrailList.Count
+# If SlList is empty, sl tracks dist; otherwise use the explicit SlList
+$_effSlList = if ($SlList.Count -gt 0) { $SlList } else { $null }
+$_slCount   = if ($_effSlList) { $_effSlList.Count } else { 1 }
+$total = $Days.Count * $DistList.Count * $_slCount * $ActList.Count * $TrailList.Count
 $i = 0
 $results = New-Object System.Collections.Generic.List[object]
 
 foreach ($d in $Days) {
-    foreach ($sl in $SlList) {
-        foreach ($act in $ActList) {
-            foreach ($tr in $TrailList) {
-                $i++
-                Write-Host ("[{0}/{1}] {2}  sl={3} act={4} trail={5}" -f $i, $total, $d, $sl, $act, $tr)
-                try {
-                    $r = Invoke-One ([int]$sl) ([int]$act) ([int]$tr) $d
-                    $results.Add($r)
-                    Write-Host ("        trades={0,3}  net={1,9}  pf={2,5}  win={3,5}%  skip={4}" -f $r.trades, $r.net, $r.pf, $r.win_pct, $r.skipped)
-                } catch {
-                    Write-Host ("        ERROR: " + $_.Exception.Message) -ForegroundColor Yellow
+    foreach ($dist in $DistList) {
+        $slRange = if ($_effSlList) { $_effSlList } else { @($dist) }
+        foreach ($sl in $slRange) {
+            foreach ($act in $ActList) {
+                foreach ($tr in $TrailList) {
+                    $i++
+                    Write-Host ("[{0}/{1}] {2}  dist={3} sl={4} act={5} trail={6}" -f $i, $total, $d, $dist, $sl, $act, $tr)
+                    try {
+                        $r = Invoke-One ([int]$dist) ([int]$sl) ([int]$act) ([int]$tr) $d
+                        $results.Add($r)
+                        Write-Host ("        trades={0,3}  net={1,9}  pf={2,5}  win={3,5}%  skip={4}" -f $r.trades, $r.net, $r.pf, $r.win_pct, $r.skipped)
+                    } catch {
+                        Write-Host ("        ERROR: " + $_.Exception.Message) -ForegroundColor Yellow
+                    }
                 }
             }
         }
@@ -204,7 +213,7 @@ Write-Host ("Raw results -> {0}" -f $OutFile)
 
 Write-Host "=== aggregate by sl / act / trail ==="
 $results |
-    Group-Object { "sl$($_.sl)-act$($_.act)-tr$($_.trail)" } |
+    Group-Object { "d$($_.dist)-sl$($_.sl)-act$($_.act)-tr$($_.trail)" } |
     ForEach-Object {
         [pscustomobject]@{
             set          = $_.Name

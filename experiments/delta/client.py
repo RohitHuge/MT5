@@ -44,6 +44,32 @@ class DeltaClient:
         self.api_secret = api_secret
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        # Seconds to add to the local clock when signing. Delta rejects a
+        # timestamp more than a few seconds off as `expired_signature`, and a
+        # slow link can push a request past that window even when the local
+        # clock is roughly right.
+        self.clock_offset = 0.0
+
+    # ── clock ───────────────────────────────────────────────────────────────
+
+    def sync_clock(self, symbol: str = "XAUTUSD") -> float:
+        """Estimate the offset between local time and Delta's server clock."""
+        try:
+            t0 = time.time()
+            resp = requests.get(f"{self.base_url}/v2/tickers/{symbol}", timeout=8)
+            t1 = time.time()
+            data = (resp.json() or {}).get("result") or {}
+            srv = int(data.get("timestamp") or 0)
+            if srv > 10**15:
+                srv //= 1_000_000
+            elif srv > 10**12:
+                srv //= 1_000
+            if srv > 0:
+                # assume symmetric latency; midpoint of the round trip
+                self.clock_offset = srv - (t0 + t1) / 2.0
+        except Exception:
+            pass
+        return self.clock_offset
 
     # ── signing ─────────────────────────────────────────────────────────────
 
@@ -82,25 +108,38 @@ class DeltaClient:
         if signed:
             if not self.api_key or not self.api_secret:
                 raise DeltaError("signed request requires DELTA_API_KEY and DELTA_API_SECRET")
-            ts = str(int(time.time()))
+            ts = str(int(time.time() + self.clock_offset))
             headers["api-key"] = self.api_key
             headers["timestamp"] = ts
             headers["signature"] = self._signature(method, path, query, body_text, ts)
 
         url = f"{self.base_url}{path}{query}"
-        try:
-            resp = requests.request(
-                method,
-                url,
-                data=body_text if body is not None else None,
-                headers=headers,
-                timeout=timeout or self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise DeltaError(f"{method} {path} failed: {exc}") from exc
+        resp = None
+        for attempt in (0, 1):
+            try:
+                resp = requests.request(
+                    method,
+                    url,
+                    data=body_text if body is not None else None,
+                    headers=headers,
+                    timeout=timeout or self.timeout,
+                )
+            except requests.RequestException as exc:
+                raise DeltaError(f"{method} {path} failed: {exc}") from exc
+
+            if signed and resp.status_code == 401 and attempt == 0:
+                body_lower = resp.text.lower()
+                if "expired_signature" in body_lower or "signature" in body_lower:
+                    # resync against the server clock and retry once
+                    self.sync_clock()
+                    ts = str(int(time.time() + self.clock_offset))
+                    headers["timestamp"] = ts
+                    headers["signature"] = self._signature(method, path, query, body_text, ts)
+                    continue
+            break
 
         payload: Any = None
-        if resp.content:
+        if resp is not None and resp.content:
             try:
                 payload = resp.json()
             except ValueError:

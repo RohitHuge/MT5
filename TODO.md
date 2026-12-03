@@ -106,3 +106,48 @@ D  sl30 act25 trail80   3/4 days   PF 1.32   net +59.20   151 trades   win 28.5%
 - [ ] Live OCO on the MT5 VPS, `InpLots=0.01`, one cycle, supervised
 - [ ] Session profiles (`session_profiles.json`) once per-session behaviour is understood
 - [ ] Only after ≥1 month of consistent demo results
+
+---
+
+## 9. Delta Exchange live path (in progress)
+
+Primitives verified on testnet (2026-12-03): auth + signing, market entry, exchange-side
+stop via `bracket_stop_loss_price`, **moving a stop** via `PUT /v2/orders`, close, flat
+reconciliation. Balance $99.99625 after three probe trades.
+
+- [x] Auth + HMAC signing against testnet
+- [x] Market entry with bracket stop
+- [x] Stop ratchet (`PUT /v2/orders` with `id`+`product_id`+`size`+`stop_price`) — this is what trailing needs
+- [x] Close + reconcile flat
+- [x] Clock sync (`DeltaClient.sync_clock`) + one retry on `expired_signature`
+- [x] `finally`-guaranteed flatten in `delta_live_testnet.py`
+- [x] IP whitelist fixed (`106.192.114.22`)
+- [x] **15-min live testnet session — PASSED** (2026-12-03)
+- [x] Single-instance lock (port 45999) — two engines on one account fight over the position
+- [x] Shutdown flatten now recorded as a trade (was silently dropped from the summary)
+- [ ] Measure real fill slippage on production book (testnet book is synthetic)
+- [ ] Paper/dry-run mode (`InpDryRun`) for the MQL5 EA — still open, see §2
+
+**15-min testnet session result** (`runs/live_20261203_150446.log`):
+```
+554 ticks · avg spread $0.026 · 2 cycles armed · 2 trades · 2/2 trailed
+trade 1  BUY  3654.81 -> 3658.23  4 ratchets  +$0.1005
+trade 2  BUY  3659.79 -> ~3667.1  8 ratchets  +$0.2493  (flattened at shutdown)
+net +$0.3498    balance 99.74959 -> 100.09939   (Rs +29.98)
+```
+
+**Cost model — this is the number that matters:**
+- Taker fee = **$0.00038706 per contract per side** → $0.0294 round trip at 38 contracts.
+- P&L = `price_move × contracts × 0.001` → $0.038 per $1.00 of gold at 38 contracts.
+- **Breakeven = $0.77 of gold movement per trade, regardless of size** (fees and P&L both scale with contracts).
+- Any config whose average win is under ~$0.80 per trade is structurally negative on Delta. The MQL5
+  backtest numbers (config D avg win $8.61) must be re-checked against this, because MT5 has no
+  per-contract commission modelled this way.
+
+**Delta API facts (verified, do not re-learn):**
+- `stop_loss_order` is **not** a valid `order_type` — only `limit_order` / `market_order`. Stops exist only inside a bracket.
+- The bracket stop is computed from the *pre-trade* price, so after a fill you must `PUT` the stop to `fill ± sl_distance` or the risk differs per trade.
+- `GET /v2/positions` returns a **bare dict** (not a list) when there is one position, and a zero-size dict when flat.
+- Signing needs `timestamp` within a few seconds of server time; a slow link can trip `expired_signature` even with a correct clock.
+
+---

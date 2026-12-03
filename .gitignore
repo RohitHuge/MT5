@@ -32,3 +32,5 @@ runs/
 experiments/delta/data_cache/
 backtesting/data/*.parquet
 backtesting/data/*.csv
+
+node_modules/
