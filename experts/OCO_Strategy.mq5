@@ -207,7 +207,10 @@ void OnTick()
 void OnTimer()
 {
    if(!MQLInfoInteger(MQL_TESTER))
+   {
       g_server.Poll();
+      g_strategy.Service();
+   }
 }
 
 //+------------------------------------------------------------------+

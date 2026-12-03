@@ -77,7 +77,7 @@ struct StrategyConfig
 
       cooldown_bars          = 0;
       arm_on_close           = false;
-      max_cycles_per_bar     = 3;
+      max_cycles_per_bar     = 10;
       session_filter         = OCO_SESS_ALL;
       trend_filter           = false;
       ema_fast               = 8;

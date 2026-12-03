@@ -27,8 +27,9 @@ private:
    datetime           m_last_bar_time;
    datetime           m_pending_since;
    datetime           m_cooldown_until;
-   bool               m_arming;            // re-entrancy guard for arm-on-close
-   int                m_cycles_this_bar;   // arm-on-close depth cap
+   bool               m_arming;            // re-entrancy guard for the cycle engine
+   int                m_cycles_this_bar;   // depth cap per bar
+   datetime           m_next_arm_attempt;  // backoff after a skipped/failed arm
    double             m_pip;
    double             m_atr;
    double             m_atr_pips;
@@ -62,6 +63,7 @@ public:
       m_cooldown_until  = 0;
       m_arming          = false;
       m_cycles_this_bar = 0;
+      m_next_arm_attempt = 0;
       m_pip             = 0.01;
       m_atr             = 0.0;
       m_atr_pips        = 0.0;
@@ -184,6 +186,10 @@ public:
          m_last_bar_time = bar_time;
          OnNewBar();
       }
+
+      // Tick-driven cycle engine: arming, expiry and re-entry do not wait for
+      // a bar boundary when arm_on_close is enabled.
+      ServiceCycle();
    }
 
    void OnTradeTransaction(const MqlTradeTransaction &trans,
@@ -258,6 +264,11 @@ public:
    string LastError()  { return m_last_error; }
    int    ClosedCount() const { return ArraySize(m_closed); }
    int    SessionFilter()     { return (int)m_cfg.session_filter; }
+
+   // Driven from the EA's millisecond timer as well as from OnTick(), so an
+   // enable request or an expiry is serviced within ~100 ms even if no tick
+   // arrives in that window.
+   void Service() { ServiceCycle(); }
 
    // Expose the same windows SessionAllowed() uses, so the dashboard cannot
    // drift from the strategy's own definition.
@@ -547,6 +558,12 @@ private:
       if(m_state == OCO_ACTIVE)
          m_trade.bars_since_peak++;
 
+      // Continuous mode: every cycle decision is made in ServiceCycle(), so the
+      // bar boundary must not arm anything - otherwise a pair that expires
+      // unfilled would be replaced twice (once on close, once on the bar).
+      if(m_cfg.arm_on_close)
+         return;
+
       if(m_state == OCO_CLOSED)
          m_state = OCO_WAITING;
 
@@ -569,6 +586,51 @@ private:
          return;
 
       Arm();
+   }
+
+   // Single place that decides "put a pair up now". Called on every tick when
+   // arm_on_close is on, so starts and re-entries never wait for a bar.
+   void ServiceCycle()
+   {
+      if(!m_cfg.arm_on_close) return;
+      if(m_arming) return;
+      if(m_fault || m_cancel_required) return;
+      if(!m_enabled) return;
+      if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED)) return;
+      if(m_trade.active) return;
+
+      // Expiry is a wall-clock deadline, not a bar boundary.
+      if(m_state == OCO_PENDING && m_cfg.pending_expiry_bars > 0 &&
+         (long)TimeCurrent() >= (long)m_pending_since + (long)m_cfg.pending_expiry_bars * 60)
+      {
+         m_cancel_required = true;
+         if(!CancelAllPending()) return;
+         if(m_trade.active || m_fault) return;
+         m_state = OCO_WAITING;
+         m_next_arm_attempt = 0;
+      }
+
+      if(m_state == OCO_CLOSED) m_state = OCO_WAITING;
+      if(m_state != OCO_WAITING) return;
+      if(CountPending() > 0) return;
+      if(TimeCurrent() < m_cooldown_until) return;
+
+      if(m_cfg.max_cycles_per_bar > 0 && m_cycles_this_bar >= m_cfg.max_cycles_per_bar)
+         return;
+
+      // A skipped or rejected arm must not hammer the broker on every tick.
+      if(TimeCurrent() < m_next_arm_attempt) return;
+
+      if(!FiltersPass()) return;
+
+      m_arming = true;
+      m_cycles_this_bar++;
+      Arm();
+      m_arming = false;
+
+      // Arm() left us waiting or skipped: hold off briefly before retrying.
+      if(m_state != OCO_PENDING)
+         m_next_arm_attempt = (datetime)((long)TimeCurrent() + 2);
    }
 
    bool FiltersPass()
@@ -736,13 +798,12 @@ private:
          m_last_error = "entry skipped: broker does not support GTC pending orders";
          return;
       }
-      m_pending_since = iTime(_Symbol, PERIOD_M1, 0);
-      if(m_cfg.arm_on_close)
-      {
-         // Mid-bar arming must get a full expiry window from NOW; a bar-open
-         // anchor would leave the pair alive for only the rest of this bar.
-         m_pending_since = TimeCurrent();
-      }
+      // Anchor the expiry window to the moment of arming. A bar-open anchor
+      // would leave a pair placed mid-bar alive for only the rest of that bar,
+      // and in continuous mode arming happens at any second of the minute.
+      m_pending_since = TimeCurrent();
+      if(m_pending_since <= 0)
+         m_pending_since = iTime(_Symbol, PERIOD_M1, 0);
       if(m_pending_since <= 0 || TimeCurrent() >= m_pending_since + m_cfg.pending_expiry_bars * 60)
       {
          m_last_error = "entry skipped: candle expiry already reached";
@@ -969,40 +1030,7 @@ private:
       m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
       m_pending_exit    = "";
 
-      if(m_cfg.arm_on_close && !m_fault && m_enabled && m_cfg.cooldown_bars == 0)
-         TryArmOnClose();
       m_group           = "";
-   }
-
-   // Called from the close paths when arm_on_close is enabled: put the next
-   // OCO pair up immediately instead of waiting for the next bar boundary.
-   void TryArmOnClose()
-   {
-      if(m_arming) return;                 // Arm() can reach this again via reconcile
-      if(!m_enabled || m_fault) return;
-      if(m_trade.active) return;
-      if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED)) return;
-
-      // Depth cap: a fill -> stop -> fill loop would otherwise never end.
-      if(m_cfg.max_cycles_per_bar > 0 && m_cycles_this_bar >= m_cfg.max_cycles_per_bar)
-         return;
-
-      // The sibling stop may still be alive for a few hundred ms after the
-      // fill. Clear it and confirm flat before placing anything new.
-      if(m_cancel_required || CountPending() > 0)
-      {
-         m_cancel_required = true;
-         if(!CancelAllPending()) return;
-      }
-      if(CountPending() > 0) return;
-
-      if(!FiltersPass()) return;
-
-      m_arming = true;
-      m_cycles_this_bar++;
-      m_state = OCO_WAITING;
-      Arm();
-      m_arming = false;
    }
 
    int CountPending()
@@ -1174,8 +1202,6 @@ private:
       m_cooldown_until  = (datetime)((long)TimeCurrent() + (long)m_cfg.cooldown_bars * 60);
       m_pending_exit    = "";
 
-      if(m_cfg.arm_on_close && !m_fault && m_enabled && m_cfg.cooldown_bars == 0)
-         TryArmOnClose();
       m_group           = "";
    }
 
