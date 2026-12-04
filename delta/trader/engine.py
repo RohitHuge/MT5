@@ -349,8 +349,13 @@ class OcoEngine:
                     exit_price = float(cr.get("average_fill_price") or 0) or exit_price
                     log.info("SL close filled @ %.2f", exit_price)
                 except DeltaError as exc:
-                    log.error("SL close order failed: %s — will retry next tick", exc)
-                    return  # keep trying on subsequent ticks
+                    if "no_position_for_reduce_only" in str(exc):
+                        # Delta has no position — state mismatch. Record the trade
+                        # at current market price and move on; don't retry forever.
+                        log.warning("no_position_for_reduce_only: Delta is flat, force-reconciling trade")
+                    else:
+                        log.error("SL close order failed: %s — will retry next tick", exc)
+                        return  # keep trying on subsequent ticks
 
             await self._close_trade(conn, client, cfg, bid, ask, reason, exit_price=exit_price)
 
