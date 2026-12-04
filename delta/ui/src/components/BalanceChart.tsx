@@ -6,6 +6,7 @@ import {
   LineElement,
   PointElement,
   Tooltip,
+  type TooltipItem,
 } from "chart.js";
 import { Line } from "react-chartjs-2";
 import { BalancePoint } from "../hooks/useLiveFeed";
@@ -59,8 +60,8 @@ export function BalanceChart({ history, onReset, resetting }: Props) {
       legend: { display: false },
       tooltip: {
         callbacks: {
-          label: (ctx: { dataset: { label: string }; parsed: { y: number } }) =>
-            `${ctx.dataset.label}: $${ctx.parsed.y.toFixed(4)}`,
+          label: (ctx: TooltipItem<"line">) =>
+            `${ctx.dataset.label ?? ""}: $${ctx.parsed.y.toFixed(4)}`,
         },
       },
     },
