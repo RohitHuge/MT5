@@ -1,0 +1,45 @@
+services:
+  trader:
+    build: ./trader
+    restart: always
+    environment:
+      - DELTA_ENV=${DELTA_ENV}
+      - DELTA_API_KEY=${DELTA_API_KEY}
+      - DELTA_API_SECRET=${DELTA_API_SECRET}
+      - DELTA_SYMBOL=${DELTA_SYMBOL:-XAUTUSD}
+      - DB_PATH=/data/oco.db
+      - DRY_RUN=${DRY_RUN:-true}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    volumes:
+      - delta_data:/data
+    networks:
+      - internal
+
+  api:
+    build: ./api
+    restart: always
+    environment:
+      - DB_PATH=/data/oco.db
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    volumes:
+      - delta_data:/data
+    networks:
+      - internal
+    depends_on:
+      - trader
+
+  ui:
+    build: ./ui
+    restart: always
+    ports:
+      - "${UI_PORT:-3010}:80"
+    networks:
+      - internal
+    depends_on:
+      - api
+
+volumes:
+  delta_data:
+
+networks:
+  internal:

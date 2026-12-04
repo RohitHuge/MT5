@@ -34,3 +34,10 @@ backtesting/data/*.parquet
 backtesting/data/*.csv
 
 node_modules/
+
+# Delta app
+delta/.env
+delta/ui/dist/
+delta/ui/node_modules/
+delta/**/__pycache__/
+delta/data/
