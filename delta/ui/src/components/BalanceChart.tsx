@@ -61,7 +61,7 @@ export function BalanceChart({ history, onReset, resetting }: Props) {
       tooltip: {
         callbacks: {
           label: (ctx: TooltipItem<"line">) =>
-            `${ctx.dataset.label ?? ""}: $${ctx.parsed.y.toFixed(4)}`,
+            `${ctx.dataset.label ?? ""}: $${(ctx.parsed.y ?? 0).toFixed(4)}`,
         },
       },
     },
