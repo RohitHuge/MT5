@@ -226,74 +226,49 @@ class OcoEngine:
 
     async def _enter(self, ts, direction, level, bid, ask, conn, client, cfg) -> None:
         log.info("ENTER %s @ %.2f  (spread $%.3f)", direction, level, ask - bid)
-        entry = level
+        entry   = level
+        sl_price = 0.0
 
         if not self.dry_run:
             guess = ask if direction == "BUY" else bid
 
-            # Cancel any stale bracket orders from a previous trade before placing a new one.
-            # Delta rejects new bracket orders if any old bracket stop order is still open.
+            # Flush any stale open orders (cancel_all handles residual brackets from prior trades)
             try:
                 await asyncio.to_thread(client.cancel_all, self.pid)
-                await asyncio.sleep(0.5)
             except DeltaError as exc:
-                log.warning("pre-entry cancel_all failed: %s", exc)
+                log.warning("pre-entry cancel_all: %s", exc)
 
-            # Abort if still holding a position (e.g. orphaned from manual intervention)
+            # Abort if a position is already open (orphaned position from prior trade)
             size = await asyncio.to_thread(client.position_size, self.pid)
             if size != 0:
                 log.warning("non-flat before entry (%d contracts) — aborting", size)
                 self.state = "WAITING"
                 return
 
-            # Set bracket stop directly at our target SL from the estimated fill price.
-            # This is the real stop level — not a temporary wide one — so the account is
-            # protected even if the fine-tune update below fails.
-            init_sl = round(
-                guess - cfg.initial_sl if direction == "BUY" else guess + cfg.initial_sl, 2
-            )
+            # Plain market order — NO bracket stop.
+            # SL is managed entirely in software by watching the tick feed.
+            # This eliminates bracket_order_position_exists errors and all bracket
+            # update latency issues. When price crosses current_sl, we close with
+            # a reduce_only market order directly from _manage().
             try:
                 r = await asyncio.to_thread(client.place_order, {
-                    "product_id":              self.pid,
-                    "size":                    cfg.contracts,
-                    "side":                    direction.lower(),
-                    "order_type":              "market_order",
-                    "bracket_stop_loss_price": f"{init_sl:.2f}",
+                    "product_id": self.pid,
+                    "size":       cfg.contracts,
+                    "side":       direction.lower(),
+                    "order_type": "market_order",
                 })
                 entry = float(r.get("average_fill_price") or 0) or guess
-                await asyncio.sleep(1.5)   # wait for bracket stop to appear in open orders
-
-                stop_ord = await asyncio.to_thread(client.find_stop_order, self.pid)
-                if stop_ord is None:
-                    log.error("NO STOP ORDER after fill — flattening")
-                    await asyncio.to_thread(client.flatten, self.pid, cfg.contracts)
-                    self.state = "WAITING"
-                    return
-                stop_id = int(stop_ord["id"])
-
-                # Fine-tune stop from estimated fill price to actual fill price
-                sl_price = round(
-                    entry - cfg.initial_sl if direction == "BUY" else entry + cfg.initial_sl, 2
-                )
-                ok = await asyncio.to_thread(
-                    client.update_stop_order, stop_id, self.pid, cfg.contracts, sl_price
-                )
-                if not ok:
-                    log.error(
-                        "STOP UPDATE FAILED (stop at %.2f wanted %.2f) — flattening",
-                        init_sl, sl_price,
-                    )
-                    await asyncio.to_thread(client.flatten, self.pid, cfg.contracts)
-                    await asyncio.to_thread(client.cancel_all, self.pid)
-                    self.state = "WAITING"
-                    return
             except DeltaError as exc:
                 log.error("entry failed: %s", exc)
                 self.state = "WAITING"
                 return
+
+            sl_price = round(
+                entry - cfg.initial_sl if direction == "BUY" else entry + cfg.initial_sl, 2
+            )
+            log.info("LIVE fill entry=%.2f sl=%.2f (slippage %.2f pips)",
+                     entry, sl_price, abs(entry - guess) / PIP)
         else:
-            # DRY_RUN: simulate fill at stop level
-            stop_id = 0
             sl_price = round(
                 entry - cfg.initial_sl if direction == "BUY" else entry + cfg.initial_sl, 2
             )
@@ -306,7 +281,7 @@ class OcoEngine:
             current_sl = sl_price,
             peak       = entry,
             contracts  = cfg.contracts,
-            stop_id    = stop_id,
+            stop_id    = 0,   # no exchange-side stop order
             opened_at  = datetime.now(timezone.utc).isoformat(),
             trailing   = False,
             bars_held  = 0,
@@ -324,14 +299,7 @@ class OcoEngine:
             self.state = "WAITING"
             return
 
-        if not self.dry_run:
-            # Check if position was closed by the exchange stop
-            size = await asyncio.to_thread(client.position_size, self.pid)
-            if size == 0:
-                await self._reconcile_close(ts, bid, ask, conn, client, cfg)
-                return
-
-        # Update peak and ratchet trail
+        # Update peak and ratchet trail SL in memory — no API calls needed
         if tr.direction == "BUY":
             if bid > tr.peak:
                 tr.peak = bid
@@ -339,12 +307,9 @@ class OcoEngine:
             if profit >= cfg.trail_activation:
                 cand = round(tr.peak - cfg.trail_distance, 2)
                 if cand > tr.current_sl + cfg.trail_step:
-                    if self.dry_run or await asyncio.to_thread(
-                        client.update_stop_order, tr.stop_id, self.pid, tr.contracts, cand
-                    ):
-                        log.info("TRAIL BUY %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
-                        tr.current_sl = cand
-                        tr.trailing   = True
+                    log.info("TRAIL BUY %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
+                    tr.current_sl = cand
+                    tr.trailing   = True
         else:
             if ask < tr.peak:
                 tr.peak = ask
@@ -352,28 +317,45 @@ class OcoEngine:
             if profit >= cfg.trail_activation:
                 cand = round(tr.peak + cfg.trail_distance, 2)
                 if cand < tr.current_sl - cfg.trail_step:
-                    if self.dry_run or await asyncio.to_thread(
-                        client.update_stop_order, tr.stop_id, self.pid, tr.contracts, cand
-                    ):
-                        log.info("TRAIL SELL %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
-                        tr.current_sl = cand
-                        tr.trailing   = True
+                    log.info("TRAIL SELL %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
+                    tr.current_sl = cand
+                    tr.trailing   = True
 
-        # In dry-run, simulate SL hit by watching the price directly
-        if self.dry_run:
-            sl_hit = (tr.direction == "BUY"  and bid <= tr.current_sl) or \
-                     (tr.direction == "SELL" and ask >= tr.current_sl)
-            if sl_hit:
-                reason = "TRAIL" if tr.trailing else "SL"
-                await self._close_trade(conn, client, cfg, bid, ask, reason)
+        # Software SL check — same logic for both live and dry-run.
+        # No exchange-side bracket: we watch the tick and close with a reduce_only
+        # market order when price crosses current_sl.
+        sl_hit = (tr.direction == "BUY"  and bid <= tr.current_sl) or \
+                 (tr.direction == "SELL" and ask >= tr.current_sl)
+
+        if sl_hit:
+            reason    = "TRAIL" if tr.trailing else "SL"
+            exit_price = bid if tr.direction == "BUY" else ask
+
+            if not self.dry_run:
+                close_side = "sell" if tr.direction == "BUY" else "buy"
+                try:
+                    cr = await asyncio.to_thread(client.place_order, {
+                        "product_id":  self.pid,
+                        "size":        tr.contracts,
+                        "side":        close_side,
+                        "order_type":  "market_order",
+                        "reduce_only": True,
+                    })
+                    exit_price = float(cr.get("average_fill_price") or 0) or exit_price
+                    log.info("SL close filled @ %.2f", exit_price)
+                except DeltaError as exc:
+                    log.error("SL close order failed: %s — will retry next tick", exc)
+                    return  # keep trying on subsequent ticks
+
+            await self._close_trade(conn, client, cfg, bid, ask, reason, exit_price=exit_price)
 
     # ── close trade ───────────────────────────────────────────────────────────
 
     async def _reconcile_close(self, ts, bid, ask, conn, client, cfg) -> None:
-        """Called when exchange has already closed the position."""
+        """Safety net: called if exchange closed the position externally (manual close, liquidation)."""
         tr = self.trade
         assert tr is not None
-        exit_price = tr.current_sl  # fallback
+        exit_price = bid if tr.direction == "BUY" else ask
 
         if not self.dry_run:
             exit_side = "sell" if tr.direction == "BUY" else "buy"
@@ -385,15 +367,12 @@ class OcoEngine:
                         break
             except DeltaError:
                 pass
-
-            # Cancel any residual bracket stop order so the next entry is not blocked.
-            # When Delta's bracket stop closes the position, the stop order stays open.
             try:
                 await asyncio.to_thread(client.cancel_all, self.pid)
-                log.info("post-close cancel_all done")
-            except DeltaError as exc:
-                log.warning("post-close cancel_all failed: %s", exc)
+            except DeltaError:
+                pass
 
+        log.warning("external close detected — reconciling at %.2f", exit_price)
         reason = "TRAIL" if tr.trailing else "SL"
         await self._close_trade(conn, client, cfg, bid, ask, reason, exit_price=exit_price)
 
