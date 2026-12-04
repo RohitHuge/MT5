@@ -144,6 +144,14 @@ def update_config(conn: sqlite3.Connection, patch: dict[str, Any]) -> None:
     conn.commit()
 
 
+# ── reset ─────────────────────────────────────────────────────────────────────
+
+def clear_history(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM trades")
+    conn.execute("DELETE FROM balance_snapshots")
+    conn.commit()
+
+
 # ── control ───────────────────────────────────────────────────────────────────
 
 def set_control(conn: sqlite3.Connection, action: str) -> None:

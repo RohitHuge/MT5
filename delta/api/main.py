@@ -27,6 +27,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from db import (
+    clear_history,
     connect,
     get_balance_history,
     get_config,
@@ -80,12 +81,13 @@ manager = ConnectionManager()
 
 # ── background pusher ─────────────────────────────────────────────────────────
 
-_last_state_hash: str = ""
-_last_trade_id:   int = 0
+_last_state_hash:    str = ""
+_last_trade_id:      int = 0
+_last_snapshot_id:   int = 0
 
 
 async def _push_loop(db_path: str) -> None:
-    global _last_state_hash, _last_trade_id
+    global _last_state_hash, _last_trade_id, _last_snapshot_id
     conn = connect(db_path)
     log.info("WS push loop started")
 
@@ -109,7 +111,6 @@ async def _push_loop(db_path: str) -> None:
                 _last_trade_id = max(t.id for t in new_trades if t.id)
                 for t in new_trades:
                     await manager.broadcast({"type": "trade", "data": t.model_dump()})
-                # Also broadcast updated summary stats
                 await manager.broadcast({"type": "summary", "data": {
                     "total_trades":   today.total_trades,
                     "wins":           today.wins,
@@ -118,6 +119,18 @@ async def _push_loop(db_path: str) -> None:
                     "total_net_pnl":  today.total_net_pnl,
                     "profit_factor":  today.profit_factor,
                 }})
+
+            # Push new balance snapshots
+            snaps = get_balance_history(conn, limit=1)
+            if snaps:
+                snap = snaps[0]
+                snap_id = conn.execute(
+                    "SELECT id FROM balance_snapshots ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                sid = snap_id[0] if snap_id else 0
+                if sid > _last_snapshot_id:
+                    _last_snapshot_id = sid
+                    await manager.broadcast({"type": "balance", "data": snap.model_dump()})
 
         except Exception as exc:
             log.warning("push loop error: %s", exc)
@@ -224,6 +237,19 @@ def api_control(req: ControlRequest):
     return ApiResponse(ok=True, message=f"action '{req.action}' queued")
 
 
+@app.post("/api/reset", response_model=ApiResponse)
+def api_reset():
+    """Clear all trade and balance history. Does not affect live positions."""
+    global _last_trade_id, _last_snapshot_id
+    conn = connect(DB_PATH)
+    clear_history(conn)
+    conn.close()
+    _last_trade_id    = 0
+    _last_snapshot_id = 0
+    log.info("trade and balance history cleared")
+    return ApiResponse(ok=True, message="history cleared")
+
+
 # ── WebSocket ─────────────────────────────────────────────────────────────────
 
 @app.websocket("/ws/live")
@@ -232,9 +258,10 @@ async def ws_live(ws: WebSocket):
 
     # Send current state immediately on connect
     try:
-        conn  = connect(DB_PATH)
-        state = get_state(conn)
-        today = get_trades_today(conn)
+        conn    = connect(DB_PATH)
+        state   = get_state(conn)
+        today   = get_trades_today(conn)
+        balance = get_balance_history(conn, limit=200)
         conn.close()
         if state:
             await ws.send_text(json.dumps({"type": "state", "data": state.model_dump()}))
@@ -249,6 +276,9 @@ async def ws_live(ws: WebSocket):
             "total_net_pnl": today.total_net_pnl,
             "profit_factor": today.profit_factor,
         }}))
+        await ws.send_text(json.dumps({"type": "balance_history", "data": [
+            b.model_dump() for b in reversed(balance)
+        ]}))
     except Exception as exc:
         log.warning("initial WS push failed: %s", exc)
 

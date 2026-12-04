@@ -41,20 +41,30 @@ export interface TradeSummary {
   profit_factor: number | null;
 }
 
+export interface BalancePoint {
+  ts: string;
+  balance: number;
+  equity: number | null;
+}
+
 interface FeedState {
   state: LiveState | null;
   trades: TradeRow[];
   summary: TradeSummary | null;
+  balanceHistory: BalancePoint[];
   isConnected: boolean;
 }
 
 type Action =
   | { type: "connected" }
   | { type: "disconnected" }
+  | { type: "reset" }
   | { type: "state"; data: LiveState }
   | { type: "trade"; data: TradeRow }
   | { type: "trades"; data: TradeRow[] }
-  | { type: "summary"; data: TradeSummary };
+  | { type: "summary"; data: TradeSummary }
+  | { type: "balance"; data: BalancePoint }
+  | { type: "balance_history"; data: BalancePoint[] };
 
 function reducer(s: FeedState, a: Action): FeedState {
   switch (a.type) {
@@ -62,6 +72,8 @@ function reducer(s: FeedState, a: Action): FeedState {
       return { ...s, isConnected: true };
     case "disconnected":
       return { ...s, isConnected: false };
+    case "reset":
+      return { ...s, trades: [], summary: null, balanceHistory: [] };
     case "state":
       return { ...s, state: a.data };
     case "trades":
@@ -75,6 +87,10 @@ function reducer(s: FeedState, a: Action): FeedState {
     }
     case "summary":
       return { ...s, summary: a.data };
+    case "balance_history":
+      return { ...s, balanceHistory: a.data };
+    case "balance":
+      return { ...s, balanceHistory: [...s.balanceHistory, a.data] };
     default:
       return s;
   }
@@ -84,6 +100,7 @@ const INITIAL: FeedState = {
   state: null,
   trades: [],
   summary: null,
+  balanceHistory: [],
   isConnected: false,
 };
 
@@ -137,5 +154,5 @@ export function useLiveFeed() {
     };
   }, []);
 
-  return feed;
+  return { ...feed, dispatch };
 }

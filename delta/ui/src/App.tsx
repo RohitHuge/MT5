@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { BalanceChart } from "./components/BalanceChart";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { EquityCurve } from "./components/EquityCurve";
 import { LivePanel } from "./components/LivePanel";
@@ -6,7 +8,18 @@ import { TradeLog } from "./components/TradeLog";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 
 export default function App() {
-  const { state, trades, summary, isConnected } = useLiveFeed();
+  const { state, trades, summary, balanceHistory, isConnected, dispatch } = useLiveFeed();
+  const [resetting, setResetting] = useState(false);
+
+  async function handleReset() {
+    setResetting(true);
+    try {
+      await fetch("/api/reset", { method: "POST" });
+      dispatch({ type: "reset" });
+    } finally {
+      setResetting(false);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-zinc-950 p-4 space-y-4 max-w-5xl mx-auto">
@@ -28,6 +41,12 @@ export default function App() {
           <ConfigPanel status={state?.status ?? "STOPPED"} />
         </div>
       </div>
+
+      <BalanceChart
+        history={balanceHistory}
+        onReset={handleReset}
+        resetting={resetting}
+      />
 
       <EquityCurve trades={trades} />
 

@@ -90,9 +90,9 @@ class OcoEngine:
         cfg: TradingConfig,
     ) -> None:
         self._running = True
-        self.state    = "WAITING"
-        log.info("engine started  dry_run=%s  pid=%d", self.dry_run, self.pid)
-        upsert_state(conn, status="WAITING")
+        self.state    = "STOPPED"
+        log.info("engine started  dry_run=%s  pid=%d  — waiting for Start command", self.dry_run, self.pid)
+        upsert_state(conn, status="STOPPED")
 
         while self._running:
             try:
