@@ -1,0 +1,187 @@
+"""SQLite persistence for the trader service (writer side).
+
+Schema shared with the api service (reader side). Both services mount
+the same /data volume; WAL mode allows concurrent reads from api while
+trader writes.
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=5000;
+
+CREATE TABLE IF NOT EXISTS trades (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction    TEXT    NOT NULL,
+    contracts    INTEGER NOT NULL,
+    entry        REAL    NOT NULL,
+    exit_price   REAL,
+    initial_sl   REAL,
+    peak         REAL,
+    reason       TEXT,
+    gross_pnl    REAL,
+    fee          REAL,
+    net_pnl      REAL,
+    opened_at    TEXT    NOT NULL,
+    closed_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS state (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    status          TEXT    NOT NULL DEFAULT 'STOPPED',
+    bid             REAL,
+    ask             REAL,
+    buy_stop        REAL,
+    sell_stop       REAL,
+    direction       TEXT,
+    entry           REAL,
+    current_sl      REAL,
+    peak            REAL,
+    unrealised_pnl  REAL,
+    bars_held       INTEGER DEFAULT 0,
+    trailing        INTEGER DEFAULT 0,
+    updated_at      TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS config (
+    id                     INTEGER PRIMARY KEY CHECK (id = 1),
+    contracts              INTEGER NOT NULL DEFAULT 50,
+    distance_pips          REAL    NOT NULL DEFAULT 10.0,
+    initial_sl_pips        REAL    NOT NULL DEFAULT 10.0,
+    trail_activation_pips  REAL    NOT NULL DEFAULT 2.0,
+    trail_distance_pips    REAL    NOT NULL DEFAULT 2.0,
+    trail_step_pips        REAL    NOT NULL DEFAULT 2.0,
+    midpoint_bars          INTEGER NOT NULL DEFAULT 20,
+    max_holding_bars       INTEGER NOT NULL DEFAULT 240,
+    pending_expiry_bars    INTEGER NOT NULL DEFAULT 2,
+    max_daily_loss_usd     REAL    NOT NULL DEFAULT 3.0,
+    updated_at             TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS balance_snapshots (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      TEXT    NOT NULL,
+    balance REAL    NOT NULL,
+    equity  REAL
+);
+
+CREATE TABLE IF NOT EXISTS control (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    action  TEXT,
+    set_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_trades_opened   ON trades(opened_at);
+CREATE INDEX IF NOT EXISTS idx_snapshots_ts    ON balance_snapshots(ts);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def connect(path: str) -> sqlite3.Connection:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    # Seed default config row if missing
+    conn.execute("""
+        INSERT OR IGNORE INTO config
+            (id, contracts, distance_pips, initial_sl_pips,
+             trail_activation_pips, trail_distance_pips, trail_step_pips,
+             midpoint_bars, max_holding_bars, pending_expiry_bars,
+             max_daily_loss_usd, updated_at)
+        VALUES (1, 50, 10.0, 10.0, 2.0, 2.0, 2.0, 20, 240, 2, 3.0, ?)
+    """, (_now(),))
+    conn.execute("""
+        INSERT OR IGNORE INTO state (id, status, updated_at)
+        VALUES (1, 'STOPPED', ?)
+    """, (_now(),))
+    conn.commit()
+
+
+def upsert_state(conn: sqlite3.Connection, **kwargs: Any) -> None:
+    kwargs.setdefault("updated_at", _now())
+    fields = ", ".join(f"{k}=excluded.{k}" for k in kwargs)
+    cols   = ", ".join(kwargs.keys())
+    placeholders = ", ".join("?" * len(kwargs))
+    conn.execute(f"""
+        INSERT INTO state (id, {cols}) VALUES (1, {placeholders})
+        ON CONFLICT(id) DO UPDATE SET {fields}
+    """, list(kwargs.values()))
+    conn.commit()
+
+
+def insert_trade(conn: sqlite3.Connection, trade: dict[str, Any]) -> int:
+    cur = conn.execute("""
+        INSERT INTO trades
+            (direction, contracts, entry, exit_price, initial_sl, peak,
+             reason, gross_pnl, fee, net_pnl, opened_at, closed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        trade.get("direction"),
+        trade.get("contracts"),
+        trade.get("entry"),
+        trade.get("exit_price"),
+        trade.get("initial_sl"),
+        trade.get("peak"),
+        trade.get("reason"),
+        trade.get("gross_pnl"),
+        trade.get("fee"),
+        trade.get("net_pnl"),
+        trade.get("opened_at"),
+        trade.get("closed_at"),
+    ))
+    conn.commit()
+    return cur.lastrowid or 0
+
+
+def insert_snapshot(conn: sqlite3.Connection, balance: float, equity: float | None = None) -> None:
+    conn.execute(
+        "INSERT INTO balance_snapshots (ts, balance, equity) VALUES (?, ?, ?)",
+        (_now(), balance, equity),
+    )
+    conn.commit()
+
+
+def get_config_row(conn: sqlite3.Connection) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM config WHERE id=1").fetchone()
+    return dict(row) if row else {}
+
+
+def get_control_action(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute("SELECT action FROM control WHERE id=1").fetchone()
+    return row["action"] if row else None
+
+
+def clear_control(conn: sqlite3.Connection) -> None:
+    conn.execute("UPDATE control SET action=NULL WHERE id=1")
+    conn.commit()
+
+
+def set_control(conn: sqlite3.Connection, action: str) -> None:
+    conn.execute("""
+        INSERT INTO control (id, action, set_at) VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET action=excluded.action, set_at=excluded.set_at
+    """, (action, _now()))
+    conn.commit()
+
+
+def daily_realised_pnl(conn: sqlite3.Connection) -> float:
+    row = conn.execute("""
+        SELECT COALESCE(SUM(net_pnl), 0) FROM trades
+        WHERE date(opened_at) = date('now')
+        AND closed_at IS NOT NULL
+    """).fetchone()
+    return float(row[0]) if row else 0.0
