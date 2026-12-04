@@ -89,7 +89,7 @@ async def main() -> None:
         await stream_ticks(env.symbol, env.ws_url, tick_q, stop_evt)
 
     async def _run_engine():
-        await engine.run(tick_q, conn, client, cfg)
+        await engine.run(tick_q, conn, client, cfg, stop_evt)
 
     # ── Signal handling ───────────────────────────────────────────────────
     loop = asyncio.get_running_loop()

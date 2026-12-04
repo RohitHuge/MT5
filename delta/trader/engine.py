@@ -79,6 +79,7 @@ class OcoEngine:
         self.expired_count   = 0
         self._last_cfg_reload = 0.0
         self._running        = False
+        self._stop_evt: asyncio.Event | None = None
 
     # ── main loop ────────────────────────────────────────────────────────────
 
@@ -88,7 +89,9 @@ class OcoEngine:
         conn,
         client: DeltaClient,
         cfg: TradingConfig,
+        stop_evt: asyncio.Event | None = None,
     ) -> None:
+        self._stop_evt = stop_evt
         self._running = True
         self.state    = "STOPPED"
         log.info("engine started  dry_run=%s  pid=%d  — waiting for Start command", self.dry_run, self.pid)
@@ -197,6 +200,8 @@ class OcoEngine:
             log.warning("daily loss limit reached ($%.4f) — stopping", daily_pnl)
             self.state = "STOPPED"
             self._running = False
+            if self._stop_evt:
+                self._stop_evt.set()
             return
 
         high = max(h for h, _ in self._bar_history)
@@ -427,6 +432,8 @@ class OcoEngine:
                 await self._close_trade(conn, client, cfg, self.last_bid, self.last_ask, "MANUAL")
             self.state    = "STOPPED"
             self._running = False
+            if self._stop_evt:
+                self._stop_evt.set()
 
         elif action == "start":
             if self.state == "STOPPED":
