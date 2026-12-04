@@ -23,6 +23,8 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
       - delta_data:/data
+    ports:
+      - "${API_PORT:-3011}:8000"
     networks:
       - internal
     depends_on:
