@@ -230,17 +230,38 @@ class OcoEngine:
 
         if not self.dry_run:
             guess = ask if direction == "BUY" else bid
-            wide  = round(guess - 20.0 if direction == "BUY" else guess + 20.0, 2)
+
+            # Cancel any stale bracket orders from a previous trade before placing a new one.
+            # Delta rejects new bracket orders if any old bracket stop order is still open.
+            try:
+                await asyncio.to_thread(client.cancel_all, self.pid)
+                await asyncio.sleep(0.5)
+            except DeltaError as exc:
+                log.warning("pre-entry cancel_all failed: %s", exc)
+
+            # Abort if still holding a position (e.g. orphaned from manual intervention)
+            size = await asyncio.to_thread(client.position_size, self.pid)
+            if size != 0:
+                log.warning("non-flat before entry (%d contracts) — aborting", size)
+                self.state = "WAITING"
+                return
+
+            # Set bracket stop directly at our target SL from the estimated fill price.
+            # This is the real stop level — not a temporary wide one — so the account is
+            # protected even if the fine-tune update below fails.
+            init_sl = round(
+                guess - cfg.initial_sl if direction == "BUY" else guess + cfg.initial_sl, 2
+            )
             try:
                 r = await asyncio.to_thread(client.place_order, {
                     "product_id":              self.pid,
                     "size":                    cfg.contracts,
                     "side":                    direction.lower(),
                     "order_type":              "market_order",
-                    "bracket_stop_loss_price": f"{wide:.2f}",
+                    "bracket_stop_loss_price": f"{init_sl:.2f}",
                 })
                 entry = float(r.get("average_fill_price") or 0) or guess
-                await asyncio.sleep(1.5)   # wait for bracket stop to appear
+                await asyncio.sleep(1.5)   # wait for bracket stop to appear in open orders
 
                 stop_ord = await asyncio.to_thread(client.find_stop_order, self.pid)
                 if stop_ord is None:
@@ -249,12 +270,23 @@ class OcoEngine:
                     self.state = "WAITING"
                     return
                 stop_id = int(stop_ord["id"])
+
+                # Fine-tune stop from estimated fill price to actual fill price
                 sl_price = round(
                     entry - cfg.initial_sl if direction == "BUY" else entry + cfg.initial_sl, 2
                 )
-                await asyncio.to_thread(
+                ok = await asyncio.to_thread(
                     client.update_stop_order, stop_id, self.pid, cfg.contracts, sl_price
                 )
+                if not ok:
+                    log.error(
+                        "STOP UPDATE FAILED (stop at %.2f wanted %.2f) — flattening",
+                        init_sl, sl_price,
+                    )
+                    await asyncio.to_thread(client.flatten, self.pid, cfg.contracts)
+                    await asyncio.to_thread(client.cancel_all, self.pid)
+                    self.state = "WAITING"
+                    return
             except DeltaError as exc:
                 log.error("entry failed: %s", exc)
                 self.state = "WAITING"
@@ -353,6 +385,14 @@ class OcoEngine:
                         break
             except DeltaError:
                 pass
+
+            # Cancel any residual bracket stop order so the next entry is not blocked.
+            # When Delta's bracket stop closes the position, the stop order stays open.
+            try:
+                await asyncio.to_thread(client.cancel_all, self.pid)
+                log.info("post-close cancel_all done")
+            except DeltaError as exc:
+                log.warning("post-close cancel_all failed: %s", exc)
 
         reason = "TRAIL" if tr.trailing else "SL"
         await self._close_trade(conn, client, cfg, bid, ask, reason, exit_price=exit_price)

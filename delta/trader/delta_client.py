@@ -208,7 +208,9 @@ class DeltaClient:
         return self._request("DELETE", "/v2/orders/all", body=body, signed=True)
 
     def update_stop_order(self, stop_id: int, product_id: int, size: int, stop_price: float) -> bool:
-        """Move a bracket stop to a new price. Returns True on success."""
+        """Move a bracket stop to a new price. Returns True on success, False on API error."""
+        import logging as _logging
+        _log = _logging.getLogger("delta.client")
         try:
             self._request("PUT", "/v2/orders", body={
                 "id":         stop_id,
@@ -217,7 +219,8 @@ class DeltaClient:
                 "stop_price": f"{stop_price:.2f}",
             }, signed=True)
             return True
-        except DeltaError:
+        except DeltaError as exc:
+            _log.error("update_stop_order FAILED stop_id=%d price=%.2f: %s", stop_id, stop_price, exc)
             return False
 
     def open_orders(self, product_id: int | None = None) -> list[dict]:
