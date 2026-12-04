@@ -1,0 +1,180 @@
+import { useEffect, useState } from "react";
+
+interface Config {
+  contracts: number;
+  distance_pips: number;
+  initial_sl_pips: number;
+  trail_activation_pips: number;
+  trail_distance_pips: number;
+  trail_step_pips: number;
+  midpoint_bars: number;
+  max_holding_bars: number;
+  pending_expiry_bars: number;
+  max_daily_loss_usd: number;
+}
+
+interface Props {
+  status: string;
+}
+
+type Toast = "saved" | "error" | null;
+
+function Field({
+  label,
+  field,
+  value,
+  onChange,
+  disabled,
+  step = "1",
+}: {
+  label: string;
+  field: keyof Config;
+  value: number;
+  onChange: (f: keyof Config, v: number) => void;
+  disabled: boolean;
+  step?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <label className="text-xs text-zinc-500">{label}</label>
+      <input
+        type="number"
+        step={step}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(field, parseFloat(e.target.value))}
+        className="bg-zinc-800 border border-zinc-700 rounded px-2 py-1 text-sm font-mono text-zinc-200
+                   disabled:opacity-40 focus:outline-none focus:border-zinc-500"
+      />
+    </div>
+  );
+}
+
+export function ConfigPanel({ status }: Props) {
+  const [cfg, setCfg] = useState<Config | null>(null);
+  const [dirty, setDirty] = useState<Partial<Config>>({});
+  const [toast, setToast] = useState<Toast>(null);
+  const [saving, setSaving] = useState(false);
+  const isActive = status === "ACTIVE";
+
+  useEffect(() => {
+    fetch("/api/config")
+      .then((r) => r.json())
+      .then((d: Config) => setCfg(d))
+      .catch(() => {});
+  }, []);
+
+  function handleChange(field: keyof Config, v: number) {
+    setCfg((prev) => (prev ? { ...prev, [field]: v } : prev));
+    setDirty((d) => ({ ...d, [field]: v }));
+  }
+
+  async function save() {
+    if (!Object.keys(dirty).length) return;
+    setSaving(true);
+    try {
+      const r = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dirty),
+      });
+      if (!r.ok) throw new Error("failed");
+      setDirty({});
+      setToast("saved");
+    } catch {
+      setToast("error");
+    } finally {
+      setSaving(false);
+      setTimeout(() => setToast(null), 3500);
+    }
+  }
+
+  async function control(action: "start" | "stop" | "flatten") {
+    await fetch("/api/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+  }
+
+  if (!cfg) {
+    return (
+      <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-4">
+        <p className="text-sm text-zinc-600">Loading config…</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-4 space-y-4">
+      <h2 className="text-sm font-semibold text-zinc-400 uppercase tracking-widest">Config & Controls</h2>
+
+      {isActive && (
+        <p className="text-xs text-yellow-500 bg-yellow-900/30 rounded px-2 py-1">
+          Config edits disabled while ACTIVE — changes take effect between trades.
+        </p>
+      )}
+
+      {/* Controls */}
+      <div className="flex gap-2">
+        <button
+          onClick={() => control("start")}
+          disabled={status === "ACTIVE" || status === "WAITING" || status === "PENDING"}
+          className="flex-1 py-1.5 text-sm font-semibold rounded bg-green-800 text-green-200
+                     hover:bg-green-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+        >
+          Start
+        </button>
+        <button
+          onClick={() => control("stop")}
+          disabled={status === "STOPPED"}
+          className="flex-1 py-1.5 text-sm font-semibold rounded bg-zinc-700 text-zinc-200
+                     hover:bg-zinc-600 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+        >
+          Stop
+        </button>
+        <button
+          onClick={() => control("flatten")}
+          className="flex-1 py-1.5 text-sm font-semibold rounded bg-red-900 text-red-200
+                     hover:bg-red-800 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+        >
+          Flatten
+        </button>
+      </div>
+
+      <hr className="border-zinc-800" />
+
+      {/* Config fields */}
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Contracts" field="contracts" value={cfg.contracts} onChange={handleChange} disabled={isActive} />
+        <Field label="Distance (pips)" field="distance_pips" value={cfg.distance_pips} onChange={handleChange} disabled={isActive} step="0.1" />
+        <Field label="Initial SL (pips)" field="initial_sl_pips" value={cfg.initial_sl_pips} onChange={handleChange} disabled={isActive} step="0.1" />
+        <Field label="Trail activate (pips)" field="trail_activation_pips" value={cfg.trail_activation_pips} onChange={handleChange} disabled={isActive} step="0.1" />
+        <Field label="Trail distance (pips)" field="trail_distance_pips" value={cfg.trail_distance_pips} onChange={handleChange} disabled={isActive} step="0.1" />
+        <Field label="Trail step (pips)" field="trail_step_pips" value={cfg.trail_step_pips} onChange={handleChange} disabled={isActive} step="0.1" />
+        <Field label="Midpoint bars" field="midpoint_bars" value={cfg.midpoint_bars} onChange={handleChange} disabled={isActive} />
+        <Field label="Max holding bars" field="max_holding_bars" value={cfg.max_holding_bars} onChange={handleChange} disabled={isActive} />
+        <Field label="Pending expiry bars" field="pending_expiry_bars" value={cfg.pending_expiry_bars} onChange={handleChange} disabled={isActive} />
+        <Field label="Max daily loss ($)" field="max_daily_loss_usd" value={cfg.max_daily_loss_usd} onChange={handleChange} disabled={isActive} step="0.01" />
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          onClick={save}
+          disabled={isActive || saving || !Object.keys(dirty).length}
+          className="px-4 py-1.5 text-sm font-semibold rounded bg-blue-800 text-blue-200
+                     hover:bg-blue-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+        >
+          {saving ? "Saving…" : "Save"}
+        </button>
+
+        {toast === "saved" && (
+          <span className="text-xs text-green-400">Saved — takes effect between trades</span>
+        )}
+        {toast === "error" && (
+          <span className="text-xs text-red-400">Save failed — check api logs</span>
+        )}
+      </div>
+    </div>
+  );
+}

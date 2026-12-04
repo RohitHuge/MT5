@@ -1,0 +1,8 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-zinc-950 text-zinc-100 antialiased;
+  font-family: ui-monospace, 'Cascadia Code', 'Fira Code', monospace;
+}

@@ -1,0 +1,37 @@
+import { ConfigPanel } from "./components/ConfigPanel";
+import { EquityCurve } from "./components/EquityCurve";
+import { LivePanel } from "./components/LivePanel";
+import { SummaryBar } from "./components/SummaryBar";
+import { TradeLog } from "./components/TradeLog";
+import { useLiveFeed } from "./hooks/useLiveFeed";
+
+export default function App() {
+  const { state, trades, summary, isConnected } = useLiveFeed();
+
+  return (
+    <div className="min-h-screen bg-zinc-950 p-4 space-y-4 max-w-5xl mx-auto">
+      <header className="flex items-center justify-between py-2">
+        <h1 className="text-lg font-bold text-zinc-100 tracking-tight">
+          Delta OCO
+          <span className="ml-2 text-xs font-normal text-zinc-500">XAUTUSD perpetual</span>
+        </h1>
+        <span className="text-xs text-zinc-600">{new Date().toLocaleDateString()}</span>
+      </header>
+
+      <SummaryBar summary={summary} isConnected={isConnected} />
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="md:col-span-1">
+          <LivePanel state={state} />
+        </div>
+        <div className="md:col-span-2">
+          <ConfigPanel status={state?.status ?? "STOPPED"} />
+        </div>
+      </div>
+
+      <EquityCurve trades={trades} />
+
+      <TradeLog trades={trades} />
+    </div>
+  );
+}
