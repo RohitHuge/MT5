@@ -209,7 +209,7 @@ private:
       else if(path_only == "/history" && method == "GET")
          json = HandleHistory();
       else if(StringFind(path_only, "/symbol/") == 0 && method == "GET")
-         json = HandleSymbol(StringSubstr(path_only, 8));
+         json = HandleSymbol(UrlDecode(StringSubstr(path_only, 8)));
       else if(path_only == "/tick" && method == "GET")
          json = HandleTick(query);
       else
@@ -355,7 +355,7 @@ private:
    string HandleTick(string query)
    {
       string symbol = QueryParam(query, "symbol");
-      if(symbol == "") symbol = "XAUUSD";
+      if(symbol == "") symbol = _Symbol;
       if(!SymbolSelect(symbol, true)) return "{\"error\":\"symbol not found\"}";
 
       MqlTick tick;
@@ -406,7 +406,7 @@ private:
       string tf_str  = QueryParam(query, "timeframe");
       int    count   = (int)StringToInteger(QueryParam(query, "count"));
 
-      if(symbol == "") symbol = "XAUUSD";
+      if(symbol == "") symbol = _Symbol;
       if(tf_str == "") tf_str = "M5";
       if(count <= 0)   count = 500;
       if(count > 5000) count = 5000;
@@ -519,8 +519,52 @@ private:
       if(pos < 0) return "";
       int start = pos + StringLen(search);
       int amp   = StringFind(query, "&", start);
-      if(amp < 0) return StringSubstr(query, start);
-      return StringSubstr(query, start, amp - start);
+      if(amp < 0) return UrlDecode(StringSubstr(query, start));
+      return UrlDecode(StringSubstr(query, start, amp - start));
+   }
+
+   // Percent-decode a URL component. Broker symbols such as XM's "GOLD.i#"
+   // contain '#', which HTTP clients must send as %23 because a literal '#'
+   // starts a fragment. Without this, /symbol/GOLD.i%23 never resolves.
+   string UrlDecode(string s)
+   {
+      if(StringFind(s, "%") < 0 && StringFind(s, "+") < 0)
+         return s;
+
+      string out = "";
+      int n = StringLen(s);
+      for(int i = 0; i < n; i++)
+      {
+         ushort c = StringGetCharacter(s, i);
+         if(c == '+' )
+         {
+            out += " ";
+         }
+         else if(c == '%' && i + 2 < n)
+         {
+            string hex = StringSubstr(s, i + 1, 2);
+            int hi = HexVal(StringGetCharacter(hex, 0));
+            int lo = HexVal(StringGetCharacter(hex, 1));
+            if(hi >= 0 && lo >= 0)
+            {
+               out += ShortToString((ushort)(hi * 16 + lo));
+               i += 2;
+            }
+            else
+               out += ShortToString(c);
+         }
+         else
+            out += ShortToString(c);
+      }
+      return out;
+   }
+
+   int HexVal(ushort c)
+   {
+      if(c >= '0' && c <= '9') return (int)(c - '0');
+      if(c >= 'a' && c <= 'f') return (int)(c - 'a') + 10;
+      if(c >= 'A' && c <= 'F') return (int)(c - 'A') + 10;
+      return -1;
    }
 
    string FormatTime(long t)

@@ -57,9 +57,36 @@ input int    PollMs       = 1000;   // OnTimer interval (ms)
 input int    Magic        = 234001; // Magic number for all orders
 input int    Deviation    = 50;     // Max price deviation (points)
 
+// Upstream services (dashboard, strategies) still speak "XAUUSD". Brokers name
+// spot gold differently — XM uses "GOLD.i#". Requests for AliasFrom are
+// transparently served by AliasTo, so callers never need to know the broker's
+// naming. Leave AliasTo empty to map onto this chart's own symbol.
+input string SymbolAliasFrom = "XAUUSD";
+input string SymbolAliasTo   = "";
+
 #define CRLF "\r\n"
 
 int _server = INVALID_SOCK;
+
+bool SymbolExists(string s)
+{
+   return (s != "" && SymbolInfoDouble(s, SYMBOL_POINT) > 0.0);
+}
+
+string ResolveSymbol(string s)
+{
+   if(s == "") return _Symbol;
+   if(SymbolExists(s)) return s;
+
+   string to = (SymbolAliasTo == "" ? _Symbol : SymbolAliasTo);
+
+   if(SymbolAliasFrom != "" &&
+      StringCompare(s, SymbolAliasFrom, false) == 0 &&
+      SymbolExists(to))
+      return to;
+
+   return s;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Lifecycle
@@ -291,7 +318,8 @@ string HandleAccount()
 string HandleTick(string query)
 {
    string symbol = QueryParam(query, "symbol");
-   if(symbol == "") symbol = "XAUUSD";
+   if(symbol == "") symbol = _Symbol;
+   symbol = ResolveSymbol(symbol);
 
    if(!SymbolSelect(symbol, true))
       return "{\"error\":\"symbol not found\"}";
@@ -313,6 +341,7 @@ string HandleTick(string query)
 
 string HandleSymbol(string symbol)
 {
+   symbol = ResolveSymbol(symbol);
    if(!SymbolSelect(symbol, true))
       return "{\"error\":\"symbol not found\"}";
 
@@ -348,7 +377,8 @@ string HandleCandles(string query)
    string tfStr     = QueryParam(query, "timeframe");
    int    count     = (int)StringToInteger(QueryParam(query, "count"));
 
-   if(symbol == "")   symbol = "XAUUSD";
+   if(symbol == "")   symbol = _Symbol;
+   symbol = ResolveSymbol(symbol);
    if(tfStr  == "")   tfStr  = "M5";
    if(count  <= 0)    count  = 500;
    if(count  > 5000)  count  = 5000;
@@ -444,6 +474,7 @@ string HandleOrder(const string &body)
 
    if(symbol == "" || direction == "" || lots <= 0)
       return "{\"error\":\"invalid request body\"}";
+   symbol = ResolveSymbol(symbol);
    if(comment == "") comment = "mt5-bridge";
    if(StringLen(comment) > 31) comment = StringSubstr(comment, 0, 31);
 

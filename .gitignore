@@ -33,6 +33,19 @@ experiments/delta/data_cache/
 backtesting/data/*.parquet
 backtesting/data/*.csv
 
+# Archived broker trade logs - bulk data, not source. Kept locally for analysis.
+# The methodology in VANTAGE_ANALYSIS.md stays tracked; the payloads do not.
+analysis/*/*.csv
+analysis/*/*.db
+analysis/*/*.db-wal
+analysis/*/*.db-shm
+analysis/*/*.tgz
+analysis/*/logs/
+analysis/*/*-logs/
+analysis/cache/
+analysis/cache_*.json
+!analysis/**/*.py
+
 node_modules/
 
 # Delta app

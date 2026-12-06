@@ -11,7 +11,7 @@
 #property copyright "MT5 Platform"
 #property version   "1.00"
 #property strict
-#property description "OCO dual-stop breakout with trailing SL (M1, XAUUSD)"
+#property description "OCO dual-stop breakout with trailing SL (M1, symbol-agnostic)"
 
 #include "oco/OcoTypes.mqh"
 #include "oco/OcoConfig.mqh"

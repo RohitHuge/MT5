@@ -1,0 +1,7 @@
+account_login: 26396767
+broker: Vantage Markets (Pty) Ltd
+server: VantageMarkets-Demo
+symbol: XAUUSD
+archived_at: 2026-12-03T14:53:03Z
+reason: switching to XM Global MT5 account
+trades_csv_rows: 2839
