@@ -744,18 +744,85 @@ async def api_close(ticket: int):
 # OCO control proxy (MT5 VPS, reached over Tailscale)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _oco_headers() -> dict[str, str]:
-    return {"Authorization": f"Bearer {OCO_API_TOKEN}"} if OCO_API_TOKEN else {}
+def _oco_headers(token: str | None = None) -> dict[str, str]:
+    tok = OCO_API_TOKEN if token is None else token
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
-def _oco_call(method: str, path: str, body: Any = None, timeout: float = 10.0) -> Any:
-    if not OCO_CONTROL_URL:
-        raise RuntimeError("OCO_CONTROL_URL is not configured")
+# ─────────────────────────────────────────────────────────────────────────────
+# Multi-account registry
+#
+# OCO_ACCOUNTS="login|base_url|token,login|base_url|token"
+#   e.g. 26396767|http://100.97.125.90:8090|tok_a,30275694|http://100.97.125.90:8100|tok_b
+#
+# When OCO_ACCOUNTS is unset the legacy single-account variables are used, so an
+# existing deployment keeps working with no config change.
+# ─────────────────────────────────────────────────────────────────────────────
+
+class OcoAccount:
+    __slots__ = ("login", "url", "token", "label")
+
+    def __init__(self, login: str, url: str, token: str, label: str = "") -> None:
+        self.login = login
+        self.url = url.rstrip("/")
+        self.token = token
+        self.label = label or login
+
+
+def _parse_accounts() -> dict[str, OcoAccount]:
+    raw = os.getenv("OCO_ACCOUNTS", "").strip()
+    if not raw:
+        if OCO_CONTROL_URL:
+            legacy = OcoAccount("default", OCO_CONTROL_URL, OCO_API_TOKEN, "default")
+            return {legacy.login: legacy}
+        return {}
+
+    out: dict[str, OcoAccount] = {}
+    for chunk in raw.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        parts = [p.strip() for p in chunk.split("|")]
+        if len(parts) < 2:
+            log.warning("OCO_ACCOUNTS entry ignored (need login|url[|token]): %r", chunk)
+            continue
+        login = parts[0]
+        url = parts[1]
+        token = parts[2] if len(parts) > 2 and parts[2] else OCO_API_TOKEN
+        label = parts[3] if len(parts) > 3 else ""
+        out[login] = OcoAccount(login, url, token, label)
+    return out
+
+
+OCO_ACCOUNTS: dict[str, OcoAccount] = _parse_accounts()
+# Default target for the un-scoped legacy routes: first account in the list.
+OCO_DEFAULT_LOGIN: str = next(iter(OCO_ACCOUNTS), "default")
+
+
+def _oco_account(login: str | None = None) -> OcoAccount:
+    if not OCO_ACCOUNTS:
+        raise RuntimeError(
+            "no OCO account configured (set OCO_ACCOUNTS or OCO_CONTROL_URL)"
+        )
+    if login is None:
+        return OCO_ACCOUNTS[OCO_DEFAULT_LOGIN]
+    acct = OCO_ACCOUNTS.get(login)
+    if acct is None:
+        raise KeyError(login)
+    return acct
+
+
+def _oco_call(method: str,
+              path: str,
+              body: Any = None,
+              timeout: float = 10.0,
+              login: str | None = None) -> Any:
+    acct = _oco_account(login)
     resp = requests.request(
         method,
-        f"{OCO_CONTROL_URL}{path}",
+        f"{acct.url}{path}",
         json=body,
-        headers=_oco_headers(),
+        headers=_oco_headers(acct.token),
         timeout=timeout,
     )
     if resp.status_code >= 400:
@@ -771,12 +838,145 @@ def _oco_call(method: str, path: str, body: Any = None, timeout: float = 10.0) -
     return {"ok": True}
 
 
-def _oco_proxy(method: str, path: str, body: Any = None, timeout: float = 10.0):
+def _oco_proxy(method: str,
+               path: str,
+               body: Any = None,
+               timeout: float = 10.0,
+               login: str | None = None):
     try:
-        return _oco_call(method, path, body, timeout)
+        return _oco_call(method, path, body, timeout, login=login)
+    except KeyError:
+        return JSONResponse(
+            status_code=404,
+            content={"ok": False,
+                     "error": f"unknown OCO account (known: {sorted(OCO_ACCOUNTS)})"},
+        )
     except Exception as exc:
-        log.warning("OCO proxy %s %s failed: %s", method, path, exc)
+        log.warning("OCO proxy %s %s [%s] failed: %s", method, path, login, exc)
         return JSONResponse(status_code=503, content={"ok": False, "error": str(exc)})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Multi-account endpoints (new). The /api/oco/* routes below stay untouched and
+# target OCO_DEFAULT_LOGIN, so an existing frontend keeps working.
+# ─────────────────────────────────────────────────────────────────────────────
+
+_ACCOUNT_PATHS = {
+    "health":     ("GET",  "/health",   5.0),
+    "state":      ("GET",  "/state",    8.0),
+    "config":     ("GET",  "/config",  10.0),
+    "sessions":   ("GET",  "/sessions", 8.0),
+    "orders":     ("GET",  "/orders",  10.0),
+    "positions":  ("GET",  "/positions", 10.0),
+}
+
+
+@app.get("/api/oco/accounts")
+def api_oco_accounts():
+    """List every configured account with a live health probe."""
+    items = []
+    for login, acct in OCO_ACCOUNTS.items():
+        entry: dict[str, Any] = {
+            "login": login,
+            "label": acct.label,
+            "url": acct.url,
+            "default": login == OCO_DEFAULT_LOGIN,
+        }
+        try:
+            h = _oco_call("GET", "/health", timeout=4.0, login=login)
+            entry["health"] = h
+            entry["online"] = bool(isinstance(h, dict) and h.get("ok"))
+            if isinstance(h, dict):
+                entry["ea_ok"] = bool(h.get("ea_ok"))
+        except Exception as exc:
+            entry["health"] = None
+            entry["online"] = False
+            entry["ea_ok"] = False
+            entry["error"] = str(exc)
+        items.append(entry)
+    return {"accounts": items, "count": len(items), "default": OCO_DEFAULT_LOGIN}
+
+
+@app.get("/api/oco/overview")
+def api_oco_overview():
+    """One call returning state + config + health for every account."""
+    out = []
+    for login in OCO_ACCOUNTS:
+        row: dict[str, Any] = {"login": login}
+        for key, (method, path, tmo) in _ACCOUNT_PATHS.items():
+            try:
+                row[key] = _oco_call(method, path, timeout=tmo, login=login)
+            except Exception as exc:
+                row[key] = None
+                row.setdefault("errors", {})[key] = str(exc)
+        out.append(row)
+    return {"accounts": out, "count": len(out)}
+
+
+@app.get("/api/oco/{login}/health")
+def api_oco_acc_health(login: str):
+    return _oco_proxy("GET", "/health", timeout=5.0, login=login)
+
+
+@app.get("/api/oco/{login}/state")
+def api_oco_acc_state(login: str):
+    return _oco_proxy("GET", "/state", timeout=8.0, login=login)
+
+
+@app.get("/api/oco/{login}/config")
+def api_oco_acc_config(login: str):
+    return _oco_proxy("GET", "/config", timeout=10.0, login=login)
+
+
+@app.post("/api/oco/{login}/config")
+def api_oco_acc_config_update(login: str, body: dict):
+    return _oco_proxy("POST", "/config", body, timeout=15.0, login=login)
+
+
+@app.post("/api/oco/{login}/control/enable")
+def api_oco_acc_enable(login: str):
+    return _oco_proxy("POST", "/control/enable", timeout=15.0, login=login)
+
+
+@app.post("/api/oco/{login}/control/disable")
+def api_oco_acc_disable(login: str):
+    return _oco_proxy("POST", "/control/disable", timeout=15.0, login=login)
+
+
+@app.post("/api/oco/{login}/control/reset")
+def api_oco_acc_reset(login: str):
+    return _oco_proxy("POST", "/control/reset", timeout=15.0, login=login)
+
+
+@app.get("/api/oco/{login}/sessions")
+def api_oco_acc_sessions(login: str):
+    return _oco_proxy("GET", "/sessions", timeout=8.0, login=login)
+
+
+@app.get("/api/oco/{login}/trades")
+def api_oco_acc_trades(login: str, limit: int = 100, offset: int = 0):
+    return _oco_proxy("GET", f"/trades?limit={int(limit)}&offset={int(offset)}",
+                      timeout=10.0, login=login)
+
+
+@app.get("/api/oco/{login}/events")
+def api_oco_acc_events(login: str, limit: int = 100):
+    return _oco_proxy("GET", f"/events?limit={int(limit)}", timeout=10.0, login=login)
+
+
+@app.get("/api/oco/{login}/orders")
+def api_oco_acc_orders(login: str):
+    return _oco_proxy("GET", "/orders", timeout=10.0, login=login)
+
+
+@app.get("/api/oco/{login}/positions")
+def api_oco_acc_positions(login: str):
+    return _oco_proxy("GET", "/positions", timeout=10.0, login=login)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Legacy single-account routes — behaviour unchanged, target OCO_DEFAULT_LOGIN
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 @app.get("/api/oco/health")

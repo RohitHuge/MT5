@@ -318,84 +318,129 @@ export function OcoLive() {
   const [config, setConfig] = useState<OcoConfig | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  // ── account selection ──────────────────────────────────────────────────
+  // With OCO_ACCOUNTS configured the backend exposes /api/oco/accounts and
+  // scoped routes /api/oco/{login}/*. When it is not configured the legacy
+  // /api/oco/* routes are used and `login` stays null (single-account mode).
+  const accountsQuery = useQuery({
+    queryKey: ['oco-accounts'],
+    queryFn: () =>
+      getJson<{
+        accounts: { login: string; label: string; online: boolean; ea_ok?: boolean }[]
+        count: number
+        default: string
+      }>('/api/oco/accounts'),
+    refetchInterval: 10_000,
+    retry: false,
+  })
+
+  const [login, setLogin] = useState<string | null>(null)
+
+  useEffect(() => {
+    const list = accountsQuery.data?.accounts ?? []
+    if (list.length === 0) return
+    // keep the current selection if it still exists
+    if (login && list.some((a) => a.login === login)) return
+    const fallback = accountsQuery.data?.default ?? list[0].login
+    setLogin(list.some((a) => a.login === fallback) ? fallback : list[0].login)
+  }, [accountsQuery.data, login])
+
+  /** Build a scoped URL, or the legacy one when there is no account dimension. */
+  const url = (path: string) =>
+    login ? `/api/oco/${login}${path}` : `/api/oco${path}`
+
+  /** Query-key prefix so React Query caches per account. */
+  const k = (name: string) => (login ? ['oco', login, name] : ['oco', name])
+
+  const multi = (accountsQuery.data?.count ?? 0) > 1
+
   const stateQuery = useQuery({
-    queryKey: ['oco-state'],
-    queryFn: () => getJson<OcoStateResponse>('/api/oco/state'),
+    queryKey: k('state'),
+    queryFn: () => getJson<OcoStateResponse>(url('/state')),
     refetchInterval: 2_000,
     retry: false,
+    enabled: !!login || accountsQuery.isFetched,
   })
 
   const configQuery = useQuery({
-    queryKey: ['oco-config'],
-    queryFn: () => getJson<OcoConfigResponse>('/api/oco/config'),
+    queryKey: k('config'),
+    queryFn: () => getJson<OcoConfigResponse>(url('/config')),
     retry: false,
+    enabled: !!login || accountsQuery.isFetched,
   })
 
   const tradesQuery = useQuery({
-    queryKey: ['oco-trades'],
-    queryFn: () => getJson<OcoTradeList>('/api/oco/trades?limit=50'),
+    queryKey: k('trades'),
+    queryFn: () => getJson<OcoTradeList>(url('/trades?limit=50')),
     refetchInterval: 5_000,
     retry: false,
+    enabled: !!login || accountsQuery.isFetched,
   })
 
   const eventsQuery = useQuery({
-    queryKey: ['oco-events'],
-    queryFn: () => getJson<OcoEventList>('/api/oco/events?limit=30'),
+    queryKey: k('events'),
+    queryFn: () => getJson<OcoEventList>(url('/events?limit=30')),
     refetchInterval: 5_000,
     retry: false,
+    enabled: !!login || accountsQuery.isFetched,
   })
 
   const sessionsQuery = useQuery({
-    queryKey: ['oco-sessions'],
-    queryFn: () => getJson<OcoSessionResponse>('/api/oco/sessions'),
+    queryKey: k('sessions'),
+    queryFn: () => getJson<OcoSessionResponse>(url('/sessions')),
     refetchInterval: 30_000,
     retry: false,
+    enabled: !!login || accountsQuery.isFetched,
   })
 
   useEffect(() => {
     if (configQuery.data?.config) setConfig(configQuery.data.config)
   }, [configQuery.data])
 
+  /** Invalidate every query for the selected account. */
+  const refreshAll = () => {
+    for (const n of ['state', 'config', 'trades', 'events', 'sessions']) {
+      void queryClient.invalidateQueries({ queryKey: k(n) })
+    }
+    void queryClient.invalidateQueries({ queryKey: ['oco-accounts'] })
+  }
+
   const control = useMutation({
     mutationFn: (on: boolean) =>
-      postJson<Record<string, unknown>>(`/api/oco/control/${on ? 'enable' : 'disable'}`, {}),
+      postJson<Record<string, unknown>>(url(`/control/${on ? 'enable' : 'disable'}`), {}),
     onSuccess: () => {
       setNotice(null)
-      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
-      void queryClient.invalidateQueries({ queryKey: ['oco-events'] })
+      refreshAll()
     },
   })
 
   const saveConfig = useMutation({
     mutationFn: (payload: OcoConfig) =>
-      postJson<Record<string, unknown>>('/api/oco/config', { ...payload, force: true }),
+      postJson<Record<string, unknown>>(url('/config'), { ...payload, force: true }),
     onSuccess: (result) => {
       setNotice(result?.ok ? 'Configuration saved' : String(result?.error ?? 'Save failed'))
-      void queryClient.invalidateQueries({ queryKey: ['oco-config'] })
-      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+      refreshAll()
     },
   })
 
   // Session filter changes apply on their own - no need to press Save config.
   const setSessionFilter = useMutation({
     mutationFn: (value: number) =>
-      postJson<Record<string, unknown>>('/api/oco/config', { session_filter: value, force: true }),
+      postJson<Record<string, unknown>>(url('/config'), { session_filter: value, force: true }),
     onSuccess: (result, value) => {
       const label = SESSION_OPTIONS.find((o) => o.value === value)?.label ?? String(value)
       setNotice(
         result?.ok ? `Session filter set to ${label}` : String(result?.error ?? 'Filter change failed'),
       )
       setConfig((prev) => (prev ? { ...prev, session_filter: value } : prev))
-      void queryClient.invalidateQueries({ queryKey: ['oco-config'] })
-      void queryClient.invalidateQueries({ queryKey: ['oco-sessions'] })
-      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+      refreshAll()
     },
   })
 
   // Arm-on-close toggles apply on their own - no need to press Save config.
   const setArmOnClose = useMutation({
     mutationFn: (value: boolean) =>
-      postJson<Record<string, unknown>>('/api/oco/config', { arm_on_close: value, force: true }),
+      postJson<Record<string, unknown>>(url('/config'), { arm_on_close: value, force: true }),
     onSuccess: (result, value) => {
       setNotice(
         result?.ok
@@ -403,21 +448,19 @@ export function OcoLive() {
           : String(result?.error ?? 'Toggle failed'),
       )
       setConfig((prev) => (prev ? { ...prev, arm_on_close: value } : prev))
-      void queryClient.invalidateQueries({ queryKey: ['oco-config'] })
-      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
+      refreshAll()
     },
   })
 
   const resetFault = useMutation({
-    mutationFn: () => postJson<Record<string, unknown>>('/api/oco/control/reset', {}),
+    mutationFn: () => postJson<Record<string, unknown>>(url('/control/reset'), {}),
     onSuccess: (result) => {
       setNotice(
         result?.ok
           ? 'Fault cleared — strategy disarmed'
           : String(result?.error ?? 'Reset refused'),
       )
-      void queryClient.invalidateQueries({ queryKey: ['oco-state'] })
-      void queryClient.invalidateQueries({ queryKey: ['oco-events'] })
+      refreshAll()
     },
   })
 
@@ -435,6 +478,29 @@ export function OcoLive() {
           </p>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          {multi && (
+            <label className="flex items-center gap-1.5 text-xs text-muted">
+              <span className="hidden sm:inline">Account</span>
+              <select
+                value={login ?? ''}
+                onChange={(e) => {
+                  setConfig(null)
+                  setNotice(null)
+                  setLogin(e.target.value)
+                }}
+                className="rounded border border-border bg-surface px-2 py-1 text-xs text-fg"
+                title="Which MT5 instance this page controls"
+              >
+                {(accountsQuery.data?.accounts ?? []).map((a) => (
+                  <option key={a.login} value={a.login}>
+                    {a.login}
+                    {a.label && a.label !== a.login ? ` · ${a.label}` : ''}
+                    {a.online ? (a.ea_ok ? ' ●' : ' ◐') : ' ○'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button
             type="button"
             onClick={() => {
