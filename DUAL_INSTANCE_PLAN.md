@@ -12,61 +12,80 @@ Phases 3–7 pending.
 |---|---|---|
 | 1 — systemd units | ✅ **DONE** | reboot-tested, all services return unattended |
 | 2 — instance B prefix | ✅ **DONE** | 3.2 GB prefix, identity purged, both instances running |
-| 3 — VNC logins | ✅ **DONE** | A=Vantage 26396767, B=Winprofx 30275694, logins pinned |
-| 4 — instance config | ✅ **DONE** | symbols + bridge ports 8002/8012 on plain `XAUUSD` |
-| 5 — verification | ⚠️ **6/8** | all pass except **A is a NETTING account** |
-| 6 — dashboard | ✅ **CODE DONE** | backend + frontend built, **not yet deployed** |
-| 7 — deploy | ⬜ pending | needs Coolify deploy + `OCO_ACCOUNTS` env |
+| 3 — VNC logins | ✅ **DONE** | A=26396767 Vantage (HEDGE), B=30275694 Winprofx (HEDGE), both pinned in `common.ini` |
+| 4 — instance config | ✅ **DONE** | symbols `XAUUSD` on both, bridge ports 8002/8012 |
+| 5 — verification | ✅ **8/8 PASS** | restarted and re-authenticated; see Phase 5 result below |
+| 6 — dashboard code | ✅ **DONE** | committed `a56da10`, backend 1526 lines, frontend builds |
+| 7 — deploy | ⬜ **NEXT** | needs Coolify env `OCO_ACCOUNTS` + deploy |
 
-### Blocker found in Phase 5 — instance A is NETTING
+### Phase 5 — verified result (2026-12-06 15:38)
 
 ```
-:99  26396767 - VantageMarkets-Demo: Demo Account - Netting - Vantage Markets (Pty) Ltd
-:100 30275694 - Winprofx-Live: Demo Account - Hedge   - Winprofx Limited
+                       INSTANCE A              INSTANCE B
+display / VNC          :99 / 5900              :100 / 5901
+login                  26396767                30275694
+broker                 Vantage Markets (Pty)   Winprofx Limited
+server                 VantageMarkets-Demo     Winprofx-Live
+access server          AS05                    —
+account type           DEMO                    DEMO
+margin mode            HEDGE ✅                HEDGE ✅
+balance                1337.20 USD             10000.00 USD
+symbol                 XAUUSD                  XAUUSD
+build loaded           OCO_Strategy (vanilla)  OCO_Strategy (vanilla)
+MT5Bridge              8002 ✅                 8012 ✅
+OCO EA                 8003 ✅                 8013 ✅
+oco-control            8090 ✅                 8100 ✅
+strategy state         DISARMED                DISARMED
+last_error             ""                      ""
 ```
 
-`OcoStrategy.mqh:755` refuses to run on a netting account:
+Restart test on A passed — `15:38:11 '26396767': authorized on VantageMarkets-Demo
+through AS05` after `systemctl restart mt5-a`, with the balance intact. The
+`common.ini` pin works, so a reboot or service restart no longer drops the login.
 
-```mql5
-if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING &&
-   PositionSelect(_Symbol))
-{
-   Fault("symbol already has a netting position; refusing to merge exposure");
-   return;
-}
+Both agents healthy on 8090/8100 (`ea_ok: true`).
+
+### Phase 5 — the netting scare and its resolution
+
+First login attempt landed on a **netting** demo:
+
+```
+26396767 - VantageMarkets-Demo: Demo Account - Netting
 ```
 
-On netting, the second leg of an OCO pair becomes a *reversal* of the first
-rather than a sibling — which is exactly the `unexpected second entry or netting
-reversal` fault seen on the very first Vantage run.
+`OcoStrategy.mqh:755` refuses netting, and on netting the second OCO leg becomes a
+reversal of the first rather than a sibling. Re-login selected a **hedging** demo
+and the title now reads `Hedge`. No code change was needed — the strategy was
+always correct to refuse netting.
 
-**Resolution:** open a **hedging** demo at Vantage, or instance A cannot run this
-strategy. Instance B (Winprofx) is hedging and unaffected.
+**Rule for any future account:** the title bar must say `Hedge`. Netting accounts
+cannot run this strategy.
 
-### Portable-prefix login rule (this cost an hour — record it)
+### Phase 3 — the login-loss root cause (worth remembering)
 
-These prefixes were installed with `/portable`, so configuration lives in
-`<prefix>/drive_c/Program Files/MetaTrader 5/Config/`, **not** under
-`AppData/Roaming/MetaQuotes/Terminal/<GUID>/Config/` (which stays empty).
+Two distinct failures happened here, and only one was a credentials problem:
 
-`[Common] Login` and `[Common] Server` in `common.ini` decide which account a
-**restart** logs into. Consequences observed:
+1. **A reverted to Skyriss on every restart.** `common.ini` still held
+   `Login=37177 / SkyrissSecurities-Trade` from the earlier migration.
+2. **A then failed with `authorization … failed (Invalid account)`.** After
+   pointing `common.ini` at `26396767` there was no matching saved credential —
+   `accounts.dat` was still the 16,721-byte file copied from the Vantage archive
+   and had never been rewritten. Result: `terminal_connected: false`,
+   `balance 0.00`, and a `/tick` frozen three days in the past.
 
-- A reverted to Skyriss (`37177`) on every restart because `common.ini` still
-  held the old login.
-- B lost its session (`login: 0`) because I had blanked `common.ini` to force a
-  fresh UI login — the UI login only lives in memory + `accounts.dat`, and
-  `common.ini` is what a service restart reads.
+Fix was a **targeted auth reset**, not a prefix rebuild:
 
-**Rule:** after a UI login, write the account into `common.ini` permanently:
-
-```ini
-[Common]
-Login=26396767
-Server=VantageMarkets-Demo
+```bash
+systemctl stop mt5-a
+rm  ".../MetaTrader 5/Config/accounts.dat"     # back up first
+# common.ini -> Login=0 / Server=   (stops the retry loop)
+systemctl start mt5-a                          # neutral login screen
+# then log in through VNC, which rewrites accounts.dat
+# then pin common.ini so restarts re-use it
 ```
 
-That is now pinned on both prefixes and survives service restarts and reboots.
+The prefix itself was always healthy — Wine, MT5 and both EAs loaded fine. Only
+`accounts.dat` was stale.
 
 ### Accounts confirmed by the user (2026-12-06)
 
