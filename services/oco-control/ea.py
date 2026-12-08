@@ -42,6 +42,9 @@ class EaClient:
     def state(self) -> dict[str, Any]:
         return self._request("GET", "/strategy/state")
 
+    def account(self) -> dict[str, Any]:
+        return self._request("GET", "/account")
+
     def config(self) -> dict[str, Any]:
         return self._request("GET", "/config")
 

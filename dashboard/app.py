@@ -868,12 +868,29 @@ _ACCOUNT_PATHS = {
     "sessions":   ("GET",  "/sessions", 8.0),
     "orders":     ("GET",  "/orders",  10.0),
     "positions":  ("GET",  "/positions", 10.0),
+    "account":    ("GET",  "/account",  8.0),
 }
+
+
+def _account_summary(login: str) -> dict[str, Any] | None:
+    """Live account block (login/balance/equity) from that instance's EA."""
+    try:
+        res = _oco_call("GET", "/account", timeout=6.0, login=login)
+    except Exception:
+        return None
+    if not isinstance(res, dict):
+        return None
+    acct = res.get("account") if isinstance(res.get("account"), dict) else res
+    if not isinstance(acct, dict):
+        return None
+    if acct.get("login") in (None, 0, "0"):
+        return None
+    return acct
 
 
 @app.get("/api/oco/accounts")
 def api_oco_accounts():
-    """List every configured account with a live health probe."""
+    """List every configured account with a live health probe and balance."""
     items = []
     for login, acct in OCO_ACCOUNTS.items():
         entry: dict[str, Any] = {
@@ -893,8 +910,25 @@ def api_oco_accounts():
             entry["online"] = False
             entry["ea_ok"] = False
             entry["error"] = str(exc)
+        summary = _account_summary(login)
+        if summary:
+            entry["account"] = summary
+            entry["balance"] = summary.get("balance")
+            entry["equity"] = summary.get("equity")
+            entry["currency"] = summary.get("currency")
+            entry["live_login"] = str(summary.get("login"))
+        else:
+            entry["account"] = None
+            entry["balance"] = None
+            entry["equity"] = None
         items.append(entry)
-    return {"accounts": items, "count": len(items), "default": OCO_DEFAULT_LOGIN}
+    total = sum(float(i.get("balance") or 0) for i in items)
+    return {
+        "accounts": items,
+        "count": len(items),
+        "default": OCO_DEFAULT_LOGIN,
+        "total_balance": round(total, 2),
+    }
 
 
 @app.get("/api/oco/overview")

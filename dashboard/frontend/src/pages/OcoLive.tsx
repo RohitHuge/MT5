@@ -66,6 +66,36 @@ function stateTone(state: string | undefined): string {
   return 'text-muted'
 }
 
+type OcoAccountInfo = {
+  login: string
+  label: string
+  online: boolean
+  ea_ok?: boolean
+  balance?: number | null
+  equity?: number | null
+  currency?: string
+  live_login?: string
+  account?: {
+    login?: number | string
+    balance?: number
+    equity?: number
+    currency?: string
+  } | null
+}
+
+function money(value: number | null | undefined, currency = 'USD'): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(value)
+  } catch {
+    return `${value.toFixed(2)} ${currency}`
+  }
+}
+
 function Stat({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
     <div className="rounded-md border border-border bg-bg px-2 py-1.5 sm:px-3 sm:py-2">
@@ -326,9 +356,10 @@ export function OcoLive() {
     queryKey: ['oco-accounts'],
     queryFn: () =>
       getJson<{
-        accounts: { login: string; label: string; online: boolean; ea_ok?: boolean }[]
+        accounts: OcoAccountInfo[]
         count: number
         default: string
+        total_balance?: number
       }>('/api/oco/accounts'),
     refetchInterval: 10_000,
     retry: false,
@@ -468,6 +499,15 @@ export function OcoLive() {
   const trades = tradesQuery.data?.trades ?? []
   const events = eventsQuery.data?.events ?? []
 
+  // The selected account as reported live by its own EA — never the env label,
+  // which is only a static hint and goes stale after a re-login.
+  const accountList = accountsQuery.data?.accounts ?? []
+  const selectedAccount =
+    accountList.find((a) => a.login === login) ?? accountList[0] ?? null
+  const liveLogin = selectedAccount?.live_login ?? selectedAccount?.login ?? null
+  const accountBalance = selectedAccount?.balance ?? null
+  const accountCurrency = selectedAccount?.currency ?? 'USD'
+
   return (
     <div className="flex flex-col gap-3 sm:gap-4 lg:gap-6">
       <header className="flex flex-wrap items-end gap-2 sm:gap-3">
@@ -478,6 +518,23 @@ export function OcoLive() {
           </p>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          {liveLogin && (
+            <div
+              className="flex items-center gap-2 rounded border border-border bg-surface px-2.5 py-1"
+              title={`Live login reported by the EA${selectedAccount?.label ? ` (${selectedAccount.label})` : ''}`}
+            >
+              <span className="text-[10px] uppercase tracking-wide text-muted">Account</span>
+              <span className="text-xs font-medium tabular-nums text-slate-200">{liveLogin}</span>
+              {selectedAccount?.label && selectedAccount.label !== liveLogin && (
+                <span className="text-[10px] text-muted">{selectedAccount.label}</span>
+              )}
+              <span className="h-3 w-px bg-border" />
+              <span className="text-[10px] uppercase tracking-wide text-muted">Balance</span>
+              <span className="text-xs font-semibold tabular-nums text-pos">
+                {money(accountBalance, accountCurrency)}
+              </span>
+            </div>
+          )}
           {multi && (
             <label className="flex items-center gap-1.5 text-xs text-muted">
               <span className="hidden sm:inline">Account</span>
@@ -493,8 +550,11 @@ export function OcoLive() {
               >
                 {(accountsQuery.data?.accounts ?? []).map((a) => (
                   <option key={a.login} value={a.login}>
-                    {a.login}
-                    {a.label && a.label !== a.login ? ` · ${a.label}` : ''}
+                    {a.live_login ?? a.login}
+                    {a.label ? ` · ${a.label}` : ''}
+                    {a.balance !== null && a.balance !== undefined
+                      ? ` · ${money(a.balance, a.currency ?? 'USD')}`
+                      : ''}
                     {a.online ? (a.ea_ok ? ' ●' : ' ◐') : ' ○'}
                   </option>
                 ))}
@@ -568,10 +628,11 @@ export function OcoLive() {
 
       {stateQuery.isSuccess && (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-7">
             <Stat label="State" value={state?.state ?? '—'} tone={stateTone(state?.state)} />
             <Stat label="Enabled" value={state?.enabled ? 'yes' : 'no'} />
             <Stat label="EA live" value={stateQuery.data?.ea_live ? 'yes' : 'no'} />
+            <Stat label="Balance" value={money(accountBalance, accountCurrency)} tone="text-pos" />
             <Stat label="Group" value={state?.group || '—'} />
             <Stat label="Magic" value={String(state?.magic ?? '—')} />
             <Stat label="ATR (pips)" value={state ? state.atr_pips.toFixed(2) : '—'} />

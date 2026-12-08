@@ -258,5 +258,15 @@ def positions() -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/account")
+def account() -> dict[str, Any]:
+    """Live account summary straight from the EA (login, balance, equity)."""
+    try:
+        data = _ea.account()
+        return {"ok": True, "account": data}
+    except EaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host=BIND, port=PORT, log_level=LOG_LEVEL.lower())

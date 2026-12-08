@@ -355,11 +355,15 @@ string HandleSymbol(string symbol)
    double contract = SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE);
    int    digits   = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
    long   tradeMode= SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE);
+   int    stopsLvl = (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   int    freezeLvl= (int)SymbolInfoInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL);
 
    return "{" +
       JStr("symbol",        symbol)              + "," +
       JDbl("point",         point,      digits+1) + "," +
       JInt("spread",        spread)              + "," +
+      JInt("stops_level",   stopsLvl)            + "," +
+      JInt("freeze_level",  freezeLvl)           + "," +
       JDbl("volume_min",    volMin,     2)        + "," +
       JDbl("volume_max",    volMax,     2)        + "," +
       JDbl("volume_step",   volStep,    2)        + "," +
