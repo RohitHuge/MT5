@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from config import (
-    CONTRACT_OZ, FEE_PER_CONTRACT_SIDE, INR_RATE, PIP,
+    BASE_QTY, FEE_RATE, INR_RATE, PIP,
     TradingConfig, load_trading_config,
 )
 from db import (
@@ -111,7 +111,7 @@ class OcoEngine:
             mid = (bid + ask) / 2.0
 
             # ── bar boundary ─────────────────────────────────────────────
-            minute = ts // 60
+            minute = ts // cfg.bar_resolution_secs
             if self.bar_minute == 0:
                 self.bar_minute = minute
                 self.bar_high = self.bar_low = mid
@@ -394,8 +394,10 @@ class OcoEngine:
             exit_price = tr.current_sl
 
         sign      = 1.0 if tr.direction == "BUY" else -1.0
-        gross_pnl = (exit_price - tr.entry) * sign * tr.contracts * CONTRACT_OZ
-        fee       = FEE_PER_CONTRACT_SIDE * tr.contracts * 2
+        pips      = (exit_price - tr.entry) * sign / PIP
+        gross_pnl = pips * PIP * BASE_QTY * tr.contracts
+        notional  = tr.entry * BASE_QTY * tr.contracts
+        fee       = notional * FEE_RATE * 2
         net_pnl   = gross_pnl - fee
 
         log.info(
@@ -472,7 +474,8 @@ class OcoEngine:
             return 0.0
         price = bid if tr.direction == "BUY" else ask
         sign  = 1.0 if tr.direction == "BUY" else -1.0
-        return (price - tr.entry) * sign * tr.contracts * CONTRACT_OZ
+        pips = (price - tr.entry) * sign / PIP
+        return pips * PIP * BASE_QTY * tr.contracts
 
     def stop(self) -> None:
         self._running = False
