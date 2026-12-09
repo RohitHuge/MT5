@@ -35,6 +35,7 @@ class EnvConfig:
     symbol:     str
     db_path:    str
     dry_run:    bool
+    auto_start: bool
 
     @property
     def is_testnet(self) -> bool:
@@ -96,7 +97,8 @@ def load_env_config() -> EnvConfig:
         api_secret = os.getenv("DELTA_API_SECRET", "").strip(),
         symbol     = (os.getenv("DELTA_SYMBOL") or "BTCUSD").strip().upper(),
         db_path    = os.getenv("DB_PATH", "/data/oco.db").strip(),
-        dry_run    = os.getenv("DRY_RUN", "false").strip().lower() in ("1", "true", "yes"),
+        dry_run    = os.getenv("DRY_RUN",    "false").strip().lower() in ("1", "true", "yes"),
+        auto_start = os.getenv("AUTO_START", "false").strip().lower() in ("1", "true", "yes"),
     )
 
 

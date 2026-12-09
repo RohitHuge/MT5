@@ -50,6 +50,11 @@ async def main() -> None:
     init_db(conn)
     log.info("DB initialised: %s", env.db_path)
 
+    if env.auto_start:
+        from db import set_control
+        set_control(conn, "start")
+        log.info("AUTO_START=true — queued start command")
+
     # ── REST client ───────────────────────────────────────────────────────
     client = DeltaClient(env.api_key, env.api_secret, env.rest_url)
     if not env.dry_run:

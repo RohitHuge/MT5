@@ -9,6 +9,7 @@ services:
       - DELTA_SYMBOL=${DELTA_SYMBOL:-BTCUSD}
       - DB_PATH=/data/oco.db
       - DRY_RUN=${DRY_RUN:-true}
+      - AUTO_START=${AUTO_START:-false}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
       - delta_data:/data
