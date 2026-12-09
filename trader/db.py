@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS config (
     max_holding_bars       INTEGER NOT NULL DEFAULT 240,
     pending_expiry_bars    INTEGER NOT NULL DEFAULT 2,
     max_daily_loss_usd     REAL    NOT NULL DEFAULT 3.0,
+    bar_resolution_secs    INTEGER NOT NULL DEFAULT 300,
+    cooldown_bars          INTEGER NOT NULL DEFAULT 10,
     updated_at             TEXT    NOT NULL
 );
 
@@ -95,15 +97,39 @@ def connect(path: str) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    # Migrate existing databases — add new columns if missing
+    for col, definition in [
+        ("distance_pips",         "REAL    NOT NULL DEFAULT 10.0"),
+        ("initial_sl_pips",       "REAL    NOT NULL DEFAULT 10.0"),
+        ("trail_activation_pips", "REAL    NOT NULL DEFAULT 2.0"),
+        ("trail_distance_pips",   "REAL    NOT NULL DEFAULT 2.0"),
+        ("trail_step_pips",       "REAL    NOT NULL DEFAULT 2.0"),
+        ("midpoint_bars",         "INTEGER NOT NULL DEFAULT 20"),
+        ("max_holding_bars",      "INTEGER NOT NULL DEFAULT 240"),
+        ("pending_expiry_bars",   "INTEGER NOT NULL DEFAULT 2"),
+        ("max_daily_loss_usd",    "REAL    NOT NULL DEFAULT 3.0"),
+        ("bar_resolution_secs",   "INTEGER NOT NULL DEFAULT 300"),
+        ("cooldown_bars",         "INTEGER NOT NULL DEFAULT 10"),
+    ]:
+        try:
+            conn.execute(f"ALTER TABLE config ADD COLUMN {col} {definition}")
+            conn.commit()
+        except Exception:
+            pass  # column already exists
     # Seed default config row if missing
     conn.execute("""
-        INSERT OR IGNORE INTO config
-            (id, contracts, distance_pips, initial_sl_pips,
-             trail_activation_pips, trail_distance_pips, trail_step_pips,
-             midpoint_bars, max_holding_bars, pending_expiry_bars,
-             max_daily_loss_usd, updated_at)
-        VALUES (1, 50, 10.0, 10.0, 2.0, 2.0, 2.0, 20, 240, 2, 3.0, ?)
-    """, (_now(),))
+        INSERT OR IGNORE INTO config (
+            id, contracts, distance_pips, initial_sl_pips,
+            trail_activation_pips, trail_distance_pips, trail_step_pips,
+            midpoint_bars, max_holding_bars, pending_expiry_bars,
+            max_daily_loss_usd, bar_resolution_secs, cooldown_bars, updated_at
+        ) VALUES (
+            1, 1, 10.0, 20.0,
+            12.0, 8.0, 4.0,
+            20, 48, 2,
+            2.0, 300, 10, datetime('now')
+        )
+    """)
     conn.execute("""
         INSERT OR IGNORE INTO state (id, status, updated_at)
         VALUES (1, 'STOPPED', ?)
