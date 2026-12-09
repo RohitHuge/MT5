@@ -1,5 +1,0 @@
-{
-  "dependencies": {
-    "@byokkit/cmd-provider-openai": "^0.1.6"
-  }
-}
