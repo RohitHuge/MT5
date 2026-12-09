@@ -26,7 +26,7 @@ export default function App() {
       <header className="flex items-center justify-between py-2">
         <h1 className="text-lg font-bold text-zinc-100 tracking-tight">
           Delta OCO
-          <span className="ml-2 text-xs font-normal text-zinc-500">XAUTUSD perpetual</span>
+          <span className="ml-2 text-xs font-normal text-zinc-500">BTCUSD perpetual</span>
         </h1>
         <span className="text-xs text-zinc-600">{new Date().toLocaleDateString()}</span>
       </header>
