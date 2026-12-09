@@ -36,7 +36,7 @@ E:\PROJECTS\MT5-delta\
   experiments/delta/          Delta client library (dependency of scripts)
   scripts/delta_*.py          25 diagnostic + paper-trading scripts
   analysis/                   backtest_delta_oco.py  btc_oco_analysis.py
-  docker-compose.delta.yml
+  docker-compose.yml
   .env.example.delta
 ```
 
@@ -65,7 +65,7 @@ Phase 6 is production.
 
 ## Phase 1 — Instrument Constants & Config Defaults
 
-**Files:** `trader/config.py`, `docker-compose.delta.yml`, `.env.example.delta`  
+**Files:** `trader/config.py`, `docker-compose.yml`, `.env.example.delta`  
 **Goal:** Replace all XAUTUSD-calibrated constants with BTCUSD values.
 
 ### P1-T1 — Fix instrument constants in `trader/config.py`
@@ -106,7 +106,7 @@ Change the three module-level constants:
 symbol = (os.getenv("DELTA_SYMBOL") or "BTCUSD").strip().upper()
 ```
 
-### P1-T2 — Update `docker-compose.delta.yml`
+### P1-T2 — Update `docker-compose.yml`
 
 Change the trader environment default:
 ```yaml

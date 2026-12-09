@@ -604,7 +604,7 @@ git push -u origin feat/delta-exchange
 git mv delta/trader    trader
 git mv delta/api       api
 git mv delta/ui        ui
-git mv delta/docker-compose.yml  docker-compose.delta.yml   # rename to avoid clash
+git mv delta/docker-compose.yml  docker-compose.yml   # rename to avoid clash
 git mv delta/.env.example  .env.example.delta
 git mv delta/PLAN.md   DELTA_PLAN.md
 rmdir delta   # now empty
@@ -632,7 +632,7 @@ feat/delta-exchange root:
   trader/           delta trader (engine, config, db, ws)
   api/              delta REST API
   ui/               delta frontend
-  docker-compose.delta.yml
+  docker-compose.yml
   .env.example.delta
   DELTA_PLAN.md
   scripts/delta_*.py          (unchanged)
@@ -674,7 +674,7 @@ git commit -m "chore: remove delta stack from main (lives on feat/delta-exchange
 - [ ] `feat/delta-exchange` branch exists and is pushed
 - [ ] `git log --oneline feat/delta-exchange | head -5` shows the restructure commit
 - [ ] `trader/engine.py` exists at root (not `delta/trader/engine.py`)
-- [ ] `docker-compose.delta.yml` exists at root with BTCUSD symbol
+- [ ] `docker-compose.yml` exists at root with BTCUSD symbol
 - [ ] `analysis/btc_oco_analysis.py` is present and runnable (`python analysis/btc_oco_analysis.py` fetches real Delta API candles)
 - [ ] `main` branch still has `delta/` untouched (deletion deferred)
 - [ ] The three code changes in the table above are applied on `feat/delta-exchange`
