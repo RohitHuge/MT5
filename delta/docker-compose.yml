@@ -6,7 +6,7 @@ services:
       - DELTA_ENV=${DELTA_ENV}
       - DELTA_API_KEY=${DELTA_API_KEY}
       - DELTA_API_SECRET=${DELTA_API_SECRET}
-      - DELTA_SYMBOL=${DELTA_SYMBOL:-XAUTUSD}
+      - DELTA_SYMBOL=${DELTA_SYMBOL:-BTCUSD}
       - DB_PATH=/data/oco.db
       - DRY_RUN=${DRY_RUN:-true}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
