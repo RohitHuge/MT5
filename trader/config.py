@@ -18,10 +18,10 @@ PROD_REST    = "https://api.india.delta.exchange"
 TESTNET_WS   = "wss://socket-ind.testnet.deltaex.org"
 PROD_WS      = "wss://socket.india.delta.exchange"
 
-INR_RATE              = 85.7
-PIP                   = 0.10
-CONTRACT_OZ           = 0.001
-FEE_PER_CONTRACT_SIDE = 0.00038706
+INR_RATE  = 85.7
+PIP       = 0.50     # BTCUSD min tick = $0.50
+BASE_QTY  = 0.001    # 1 contract = 0.001 BTC
+FEE_RATE  = 0.0005   # Delta taker fee = 0.05% of notional
 
 
 @dataclass(frozen=True)
@@ -44,16 +44,18 @@ class EnvConfig:
 @dataclass
 class TradingConfig:
     """Dynamic trading parameters — read from DB, hot-reloaded every 60 s."""
-    contracts:              int   = 50
+    contracts:              int   = 1
     distance_pips:          float = 10.0
-    initial_sl_pips:        float = 10.0
-    trail_activation_pips:  float = 2.0
-    trail_distance_pips:    float = 2.0
-    trail_step_pips:        float = 2.0
+    initial_sl_pips:        float = 20.0
+    trail_activation_pips:  float = 12.0
+    trail_distance_pips:    float = 8.0
+    trail_step_pips:        float = 4.0
     midpoint_bars:          int   = 20
-    max_holding_bars:       int   = 240
+    max_holding_bars:       int   = 48
     pending_expiry_bars:    int   = 2
-    max_daily_loss_usd:     float = 3.0
+    max_daily_loss_usd:     float = 2.0
+    bar_resolution_secs:    int   = 300    # 5-minute bars
+    cooldown_bars:          int   = 10     # bars to wait between trades
 
     # Convenience: convert pips to price units
     @property
@@ -92,7 +94,7 @@ def load_env_config() -> EnvConfig:
         ws_url     = (os.getenv("DELTA_WS_URL")   or ws_url).rstrip("/"),
         api_key    = os.getenv("DELTA_API_KEY",    "").strip(),
         api_secret = os.getenv("DELTA_API_SECRET", "").strip(),
-        symbol     = (os.getenv("DELTA_SYMBOL") or "XAUTUSD").strip().upper(),
+        symbol     = (os.getenv("DELTA_SYMBOL") or "BTCUSD").strip().upper(),
         db_path    = os.getenv("DB_PATH", "/data/oco.db").strip(),
         dry_run    = os.getenv("DRY_RUN", "false").strip().lower() in ("1", "true", "yes"),
     )
@@ -101,14 +103,16 @@ def load_env_config() -> EnvConfig:
 def load_trading_config(row: dict) -> TradingConfig:
     """Build TradingConfig from a DB config row dict."""
     return TradingConfig(
-        contracts             = int(row.get("contracts",             50)),
+        contracts             = int(row.get("contracts",             1)),
         distance_pips         = float(row.get("distance_pips",        10.0)),
-        initial_sl_pips       = float(row.get("initial_sl_pips",      10.0)),
-        trail_activation_pips = float(row.get("trail_activation_pips", 2.0)),
-        trail_distance_pips   = float(row.get("trail_distance_pips",   2.0)),
-        trail_step_pips       = float(row.get("trail_step_pips",       2.0)),
+        initial_sl_pips       = float(row.get("initial_sl_pips",      20.0)),
+        trail_activation_pips = float(row.get("trail_activation_pips", 12.0)),
+        trail_distance_pips   = float(row.get("trail_distance_pips",   8.0)),
+        trail_step_pips       = float(row.get("trail_step_pips",       4.0)),
         midpoint_bars         = int(row.get("midpoint_bars",           20)),
-        max_holding_bars      = int(row.get("max_holding_bars",        240)),
+        max_holding_bars      = int(row.get("max_holding_bars",        48)),
         pending_expiry_bars   = int(row.get("pending_expiry_bars",     2)),
-        max_daily_loss_usd    = float(row.get("max_daily_loss_usd",    3.0)),
+        max_daily_loss_usd    = float(row.get("max_daily_loss_usd",    2.0)),
+        bar_resolution_secs   = int(row.get("bar_resolution_secs",    300)),
+        cooldown_bars         = int(row.get("cooldown_bars",          10)),
     )
