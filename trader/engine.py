@@ -74,6 +74,8 @@ class OcoEngine:
         # Runtime
         self.tick_count      = 0
         self.last_bid        = 0.0
+        self.bars_since_close = 0   # bars elapsed since last trade closed
+        self.loss_streak      = 0   # consecutive losses (reset on win)
         self.last_ask        = 0.0
         self.cycles          = 0
         self.expired_count   = 0
@@ -161,6 +163,8 @@ class OcoEngine:
     # ── bar close ────────────────────────────────────────────────────────────
 
     async def _on_bar_close(self, conn, client, cfg, bid, ask) -> None:
+        if self.state in ("WAITING", "STOPPED"):
+            self.bars_since_close += 1
         log.debug("bar close  state=%s  bars=%d", self.state, len(self._bar_history))
 
         if self.state == "ACTIVE" and self.trade:
@@ -193,6 +197,29 @@ class OcoEngine:
     async def _arm_oco(self, conn, cfg, bid, ask) -> None:
         # Need enough bar history for Donchian midpoint
         if len(self._bar_history) < 2:
+            return
+
+        # Dynamic cooldown — win=5bars / loss=15bars / streak>=3 -> 30bars
+        if self.loss_streak >= 3:
+            cooldown = 30
+        elif self.loss_streak > 0:
+            cooldown = 15
+        else:
+            cooldown = 5
+        if self.bars_since_close < cooldown:
+            log.debug("cooldown %d/%d bars (streak=%d)", self.bars_since_close, cooldown, self.loss_streak)
+            return
+
+        # Weekday filter — skip Saturday
+        from datetime import datetime, timezone
+        now_utc = datetime.now(timezone.utc)
+        if now_utc.weekday() == 5:  # Saturday
+            log.debug("weekday filter: skipping arm on Saturday")
+            return
+
+        # NY session filter — 13:00–21:00 UTC (6:30 PM – 2:30 AM IST)
+        if not (13 <= now_utc.hour < 21):
+            log.debug("session filter: outside NY window (UTC %02d:xx)", now_utc.hour)
             return
 
         daily_pnl = daily_realised_pnl(conn)
@@ -420,6 +447,11 @@ class OcoEngine:
             "closed_at":  datetime.now(timezone.utc).isoformat(),
         })
 
+        self.bars_since_close = 0
+        if net_pnl >= 0:
+            self.loss_streak = 0
+        else:
+            self.loss_streak += 1
         self.trade     = None
         self.state     = "WAITING"
         self.buy_stop  = 0.0
