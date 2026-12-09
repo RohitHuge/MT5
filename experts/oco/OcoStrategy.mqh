@@ -920,6 +920,9 @@ private:
       m_trade.current_sl      = PositionGetDouble(POSITION_SL);
       m_trade.peak            = m_trade.entry;
       m_trade.lowest          = m_trade.entry;
+      m_trade.mae             = m_trade.entry;
+      m_trade.t_to_mfe        = 0;
+      m_trade.t_to_mae        = 0;
       m_trade.lots            = PositionGetDouble(POSITION_VOLUME);
       m_trade.opened_at       = (datetime)PositionGetInteger(POSITION_TIME);
       m_trade.partial_done    = false;
@@ -1093,6 +1096,12 @@ private:
          {
             m_trade.peak = bid;
             m_trade.bars_since_peak = 0;
+            m_trade.t_to_mfe = (int)((long)TimeCurrent() - (long)m_trade.opened_at);
+         }
+         if(m_trade.mae == 0.0 || bid < m_trade.mae)
+         {
+            m_trade.mae = bid;
+            m_trade.t_to_mae = (int)((long)TimeCurrent() - (long)m_trade.opened_at);
          }
       }
       else
@@ -1101,6 +1110,12 @@ private:
          {
             m_trade.lowest = ask;
             m_trade.bars_since_peak = 0;
+            m_trade.t_to_mfe = (int)((long)TimeCurrent() - (long)m_trade.opened_at);
+         }
+         if(m_trade.mae == 0.0 || ask > m_trade.mae)
+         {
+            m_trade.mae = ask;
+            m_trade.t_to_mae = (int)((long)TimeCurrent() - (long)m_trade.opened_at);
          }
       }
 
@@ -1192,6 +1207,13 @@ private:
       rec.profit     = profit + commission + swap_v;
       rec.opened_at  = m_trade.opened_at;
       rec.closed_at  = dtime;
+      // Excursion telemetry. Sign convention: positive = in our favour.
+      double dirn = (m_trade.type == POSITION_TYPE_BUY) ? 1.0 : -1.0;
+      double pip  = (m_pip > 0.0) ? m_pip : _Point;
+      rec.mfe_pips = ((rec.peak - m_trade.entry) * dirn) / pip;
+      rec.mae_pips = ((m_trade.mae - m_trade.entry) * dirn) / pip;
+      rec.t_to_mfe = m_trade.t_to_mfe;
+      rec.t_to_mae = m_trade.t_to_mae;
       rec.bars_held  = (int)(((long)dtime - (long)m_trade.opened_at) / 60);
 
       AppendClosed(rec);
@@ -1460,7 +1482,8 @@ private:
       if(FileTell(m_csv) == 0)
          FileWrite(m_csv, "ticket", "direction", "entry", "initial_sl", "final_sl",
                    "peak", "exit_price", "reason", "lots", "profit",
-                   "opened_at", "closed_at", "bars_held");
+                   "opened_at", "closed_at", "bars_held",
+                   "mfe_pips", "mae_pips", "t_to_mfe", "t_to_mae");
       FileFlush(m_csv);
    }
 
@@ -1472,7 +1495,10 @@ private:
                 r.peak, r.exit_price, r.reason, r.lots, r.profit,
                 TimeToString(r.opened_at,  TIME_DATE|TIME_SECONDS),
                 TimeToString(r.closed_at,  TIME_DATE|TIME_SECONDS),
-                r.bars_held);
+                r.bars_held,
+                DoubleToString(r.mfe_pips, 2),
+                DoubleToString(r.mae_pips, 2),
+                r.t_to_mfe, r.t_to_mae);
       FileFlush(m_csv);
    }
 

@@ -70,6 +70,11 @@ struct OcoTrade
    datetime         opened_at;
    int              bars_since_peak;
    bool             active;
+   // Excursion telemetry. Without these there is no way to price an
+   // early-exit or tighter-stop rule from the trade log.
+   double           mae;              // worst price seen against us
+   int              t_to_mfe;         // seconds entry -> best price
+   int              t_to_mae;         // seconds entry -> worst price
 };
 
 struct OcoClosedRecord
@@ -87,6 +92,11 @@ struct OcoClosedRecord
    datetime         opened_at;
    datetime         closed_at;
    int              bars_held;
+   // Excursion telemetry, in pips, signed so positive = in our favour.
+   double           mfe_pips;
+   double           mae_pips;
+   int              t_to_mfe;
+   int              t_to_mae;
 };
 
 #endif // __OCO_TYPES_MQH__
