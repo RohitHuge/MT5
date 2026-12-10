@@ -8,7 +8,7 @@ Endpoints:
     GET  /api/balance             last 100 balance snapshots
     GET  /api/config
     PATCH /api/config             hot-patch trading params (trader picks up in 60s)
-    POST /api/control             start | stop | flatten
+    POST /api/control             start | stop | flatten | force_arm
 
 WebSocket:
     WS /ws/live                   push state + trade events every 500ms
@@ -230,8 +230,8 @@ def api_config_patch(patch: ConfigPatch):
 
 @app.post("/api/control", response_model=ApiResponse)
 def api_control(req: ControlRequest):
-    if req.action not in ("start", "stop", "flatten"):
-        raise HTTPException(status_code=422, detail="action must be start | stop | flatten")
+    if req.action not in ("start", "stop", "flatten", "force_arm"):
+        raise HTTPException(status_code=422, detail="action must be start | stop | flatten | force_arm")
     conn = connect(DB_PATH)
     set_control(conn, req.action)
     conn.close()

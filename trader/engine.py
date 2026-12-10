@@ -535,6 +535,13 @@ class OcoEngine:
                     await asyncio.to_thread(client.flatten, self.pid, cfg.contracts)
                 await self._close_trade(conn, client, cfg, self.last_bid, self.last_ask, "FLATTEN")
 
+        elif action == "force_arm":
+            self.loss_streak      = 0
+            self.bars_since_close = 999
+            if self.state == "STOPPED":
+                self.state = "WAITING"
+            log.info("force_arm: cooldown reset — arms at next bar close")
+
     # ── config reload ─────────────────────────────────────────────────────────
 
     async def _maybe_reload_cfg(self, conn, cfg: TradingConfig) -> TradingConfig:
