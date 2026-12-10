@@ -132,8 +132,8 @@ class OcoEngine:
             # ── state dispatch ───────────────────────────────────────────
             if self.state == "PENDING":
                 await self._check_breach(ts, bid, ask, conn, client, cfg)
-            elif self.state == "ACTIVE":
-                await self._manage(ts, bid, ask, conn, client, cfg)
+            elif self.state == "ACTIVE" and self.trade is not None:
+                await self._emergency_check(bid, ask, conn, client, cfg)
 
             # ── write live state every tick ──────────────────────────────
             unrealised = self._unrealised(bid, ask) if self.trade else None
@@ -171,6 +171,11 @@ class OcoEngine:
             self.trade.bars_held += 1
             if self.trade.bars_held >= cfg.max_holding_bars:
                 await self._close_trade(conn, client, cfg, bid, ask, "TIMEOUT")
+                return
+            closed = await self._candle_close_manage(
+                conn, client, cfg, bid, ask, self.bar_high, self.bar_low,
+            )
+            if closed:
                 return
 
         if self.state == "PENDING":
@@ -323,45 +328,22 @@ class OcoEngine:
         self.sell_stop = 0.0
         log.info("ACTIVE  entry=%.2f  sl=%.2f  contracts=%d", entry, sl_price, cfg.contracts)
 
-    # ── manage active trade ───────────────────────────────────────────────────
+    # ── candle-close SL + trail (fires once per 5m bar) ─────────────────────────
 
-    async def _manage(self, ts, bid, ask, conn, client, cfg) -> None:
+    async def _candle_close_manage(
+        self, conn, client, cfg, bid, ask, bar_high: float, bar_low: float,
+    ) -> bool:
+        """Check SL and update trail using completed candle H/L. Returns True if trade closed."""
         tr = self.trade
-        if tr is None:
-            self.state = "WAITING"
-            return
+        assert tr is not None
 
-        # Update peak and ratchet trail SL in memory — no API calls needed
-        if tr.direction == "BUY":
-            if bid > tr.peak:
-                tr.peak = bid
-            profit = tr.peak - tr.entry
-            if profit >= cfg.trail_activation:
-                cand = round(tr.peak - cfg.trail_distance, 2)
-                if cand > tr.current_sl + cfg.trail_step:
-                    log.info("TRAIL BUY %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
-                    tr.current_sl = cand
-                    tr.trailing   = True
-        else:
-            if ask < tr.peak:
-                tr.peak = ask
-            profit = tr.entry - tr.peak
-            if profit >= cfg.trail_activation:
-                cand = round(tr.peak + cfg.trail_distance, 2)
-                if cand < tr.current_sl - cfg.trail_step:
-                    log.info("TRAIL SELL %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
-                    tr.current_sl = cand
-                    tr.trailing   = True
-
-        # Software SL check — same logic for both live and dry-run.
-        # No exchange-side bracket: we watch the tick and close with a reduce_only
-        # market order when price crosses current_sl.
-        sl_hit = (tr.direction == "BUY"  and bid <= tr.current_sl) or \
-                 (tr.direction == "SELL" and ask >= tr.current_sl)
+        # SL check — uses bar_low/bar_high to match backtest candle-close logic
+        sl_hit = (tr.direction == "BUY"  and bar_low  <= tr.current_sl) or \
+                 (tr.direction == "SELL" and bar_high >= tr.current_sl)
 
         if sl_hit:
-            reason    = "TRAIL" if tr.trailing else "SL"
-            exit_price = bid if tr.direction == "BUY" else ask
+            exit_price = tr.current_sl
+            reason = "TRAIL" if tr.trailing else "SL"
 
             if not self.dry_run:
                 close_side = "sell" if tr.direction == "BUY" else "buy"
@@ -377,14 +359,72 @@ class OcoEngine:
                     log.info("SL close filled @ %.2f", exit_price)
                 except DeltaError as exc:
                     if "no_position_for_reduce_only" in str(exc):
-                        # Delta has no position — state mismatch. Record the trade
-                        # at current market price and move on; don't retry forever.
-                        log.warning("no_position_for_reduce_only: Delta is flat, force-reconciling trade")
+                        log.warning("no_position_for_reduce_only: Delta is flat, reconciling")
                     else:
-                        log.error("SL close order failed: %s — will retry next tick", exc)
-                        return  # keep trying on subsequent ticks
+                        log.error("SL close failed: %s — retrying next bar", exc)
+                        return False
 
             await self._close_trade(conn, client, cfg, bid, ask, reason, exit_price=exit_price)
+            return True
+
+        # Trail update — uses bar_high/bar_low to match backtest
+        if tr.direction == "BUY":
+            new_peak = max(tr.peak, bar_high)
+            if new_peak > tr.peak:
+                tr.peak = new_peak
+            if tr.peak - tr.entry >= cfg.trail_activation:
+                cand = round(tr.peak - cfg.trail_distance, 2)
+                if cand > tr.current_sl + cfg.trail_step:
+                    log.info("TRAIL BUY %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
+                    tr.current_sl = cand
+                    tr.trailing   = True
+        else:
+            new_peak = min(tr.peak, bar_low)
+            if new_peak < tr.peak:
+                tr.peak = new_peak
+            if tr.entry - tr.peak >= cfg.trail_activation:
+                cand = round(tr.peak + cfg.trail_distance, 2)
+                if cand < tr.current_sl - cfg.trail_step:
+                    log.info("TRAIL SELL %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
+                    tr.current_sl = cand
+                    tr.trailing   = True
+
+        return False
+
+    # ── emergency tick check (flash crash only, 2× initial SL) ───────────────────
+
+    async def _emergency_check(self, bid, ask, conn, client, cfg) -> None:
+        """Fires on every tick but only acts if price moves 2× initial SL from entry.
+        Guards against flash crashes and exchange outages between candle closes."""
+        tr = self.trade
+        if tr is None:
+            return
+        threshold = tr.initial_sl * 2.0
+        emergency_hit = (
+            (tr.direction == "BUY"  and bid <= tr.entry - threshold) or
+            (tr.direction == "SELL" and ask >= tr.entry + threshold)
+        )
+        if not emergency_hit:
+            return
+
+        exit_price = bid if tr.direction == "BUY" else ask
+        log.warning("EMERGENCY SL at %.2f (2x initial distance %.2f)", exit_price, threshold)
+
+        if not self.dry_run:
+            try:
+                cr = await asyncio.to_thread(client.place_order, {
+                    "product_id":  self.pid,
+                    "size":        tr.contracts,
+                    "side":        "sell" if tr.direction == "BUY" else "buy",
+                    "order_type":  "market_order",
+                    "reduce_only": True,
+                })
+                exit_price = float(cr.get("average_fill_price") or 0) or exit_price
+            except DeltaError as exc:
+                log.error("emergency close failed: %s", exc)
+                return
+
+        await self._close_trade(conn, client, cfg, bid, ask, "EMERGENCY", exit_price=exit_price)
 
     # ── close trade ───────────────────────────────────────────────────────────
 
