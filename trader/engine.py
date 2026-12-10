@@ -29,6 +29,7 @@ from db import (
     insert_snapshot, insert_trade, upsert_state,
 )
 from delta_client import DeltaClient, DeltaError
+from shadow_tracker import ShadowTracker
 
 log = logging.getLogger("delta.engine")
 
@@ -82,6 +83,7 @@ class OcoEngine:
         self._last_cfg_reload = 0.0
         self._running        = False
         self._stop_evt: asyncio.Event | None = None
+        self.shadow = ShadowTracker()
 
     # ── main loop ────────────────────────────────────────────────────────────
 
@@ -185,6 +187,15 @@ class OcoEngine:
                 log.info("OCO expired  buy=%.2f sell=%.2f", self.buy_stop, self.sell_stop)
                 self.state = "WAITING"
                 self.buy_stop = self.sell_stop = 0.0
+
+        # Feed bar to shadow strategies (always, regardless of live state)
+        await asyncio.to_thread(
+            self.shadow.on_bar_close,
+            self.bar_high, self.bar_low,
+            (self.bar_high + self.bar_low) / 2.0,
+            datetime.now(timezone.utc),
+            conn,
+        )
 
         if self.state == "WAITING":
             await self._arm_oco(conn, cfg, bid, ask)

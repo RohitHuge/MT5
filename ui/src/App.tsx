@@ -3,6 +3,7 @@ import { BalanceChart } from "./components/BalanceChart";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { EquityCurve } from "./components/EquityCurve";
 import { LivePanel } from "./components/LivePanel";
+import { ShadowPanel } from "./components/ShadowPanel";
 import { SummaryBar } from "./components/SummaryBar";
 import { TradeLog } from "./components/TradeLog";
 import { useLiveFeed } from "./hooks/useLiveFeed";
@@ -47,6 +48,8 @@ export default function App() {
         onReset={handleReset}
         resetting={resetting}
       />
+
+      <ShadowPanel />
 
       <EquityCurve trades={trades} />
 

@@ -36,6 +36,8 @@ from db import (
     get_all_trades,
     set_control,
     update_config,
+    shadow_summary_today,
+    get_shadow_trades,
 )
 from models import ApiResponse, ConfigPatch, ControlRequest
 
@@ -235,6 +237,55 @@ def api_control(req: ControlRequest):
     conn.close()
     log.info("control action queued: %s", req.action)
     return ApiResponse(ok=True, message=f"action '{req.action}' queued")
+
+
+@app.get("/api/shadow-summary")
+def api_shadow_summary():
+    """Today's shadow P&L for all strategies + their live state."""
+    import json, os
+    conn = connect(DB_PATH)
+    daily      = shadow_summary_today(conn)
+    conn.close()
+    daily_map  = {r["strategy"]: r for r in daily}
+
+    states_path = DB_PATH.replace("oco.db", "shadow_states.json")
+    live_states: list[dict] = []
+    if os.path.exists(states_path):
+        try:
+            with open(states_path) as f:
+                live_states = json.load(f)
+        except Exception:
+            pass
+    states_map = {s["strategy"]: s for s in live_states}
+
+    strategies = ["N03", "V12", "V22-shad", "N11", "N12"]
+    result = []
+    for name in strategies:
+        d    = daily_map.get(name, {})
+        s    = states_map.get(name, {})
+        n    = d.get("n", 0)
+        wins = d.get("wins", 0)
+        result.append({
+            "strategy":      name,
+            "today_trades":  n,
+            "today_wins":    wins,
+            "today_losses":  n - wins,
+            "today_wr":      round(wins / n * 100, 1) if n > 0 else 0.0,
+            "today_net_rs":  round(d.get("net_rs") or 0.0, 2),
+            "current_state": s.get("state", "UNKNOWN"),
+            "direction":     s.get("direction"),
+            "entry":         s.get("entry"),
+            "current_sl":    s.get("current_sl"),
+        })
+    return result
+
+
+@app.get("/api/shadow-trades")
+def api_shadow_trades(strategy: str = None, limit: int = 50):
+    conn   = connect(DB_PATH)
+    trades = get_shadow_trades(conn, strategy=strategy, limit=min(limit, 500))
+    conn.close()
+    return {"trades": trades, "count": len(trades)}
 
 
 @app.post("/api/reset", response_model=ApiResponse)

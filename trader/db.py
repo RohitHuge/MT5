@@ -79,8 +79,23 @@ CREATE TABLE IF NOT EXISTS control (
     set_at  TEXT
 );
 
+CREATE TABLE IF NOT EXISTS shadow_trades (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy    TEXT    NOT NULL,
+    direction   TEXT,
+    entry       REAL,
+    exit_price  REAL,
+    initial_sl  REAL,
+    net_pnl     REAL,
+    net_pnl_rs  REAL,
+    reason      TEXT,
+    opened_at   TEXT,
+    closed_at   TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_trades_opened   ON trades(opened_at);
 CREATE INDEX IF NOT EXISTS idx_snapshots_ts    ON balance_snapshots(ts);
+CREATE INDEX IF NOT EXISTS idx_shadow_strategy ON shadow_trades(strategy, closed_at);
 """
 
 
@@ -211,3 +226,31 @@ def daily_realised_pnl(conn: sqlite3.Connection) -> float:
         AND closed_at IS NOT NULL
     """).fetchone()
     return float(row[0]) if row else 0.0
+
+
+def insert_shadow_trade(conn: sqlite3.Connection, strategy: str, trade: dict) -> None:
+    conn.execute(
+        """INSERT INTO shadow_trades
+           (strategy, direction, entry, exit_price, initial_sl,
+            net_pnl, net_pnl_rs, reason, opened_at, closed_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (strategy,
+         trade["direction"], trade["entry"], trade["exit_price"],
+         trade["initial_sl"], trade["net_pnl"], trade["net_pnl_rs"],
+         trade["reason"], trade["opened_at"], trade["closed_at"]),
+    )
+    conn.commit()
+
+
+def shadow_summary_today(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """SELECT strategy,
+                  COUNT(*) as n,
+                  SUM(CASE WHEN net_pnl > 0 THEN 1 ELSE 0 END) as wins,
+                  SUM(net_pnl_rs) as net_rs,
+                  MAX(closed_at) as last_trade
+           FROM shadow_trades
+           WHERE date(closed_at) = date('now')
+           GROUP BY strategy"""
+    ).fetchall()
+    return [dict(r) for r in rows]

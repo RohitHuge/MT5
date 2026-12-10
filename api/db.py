@@ -162,3 +162,37 @@ def set_control(conn: sqlite3.Connection, action: str) -> None:
         ON CONFLICT(id) DO UPDATE SET action=excluded.action, set_at=excluded.set_at
     """, (action, now))
     conn.commit()
+
+
+# ── shadow strategies ─────────────────────────────────────────────────────────
+
+def shadow_summary_today(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        """SELECT strategy,
+                  COUNT(*) as n,
+                  SUM(CASE WHEN net_pnl > 0 THEN 1 ELSE 0 END) as wins,
+                  SUM(net_pnl_rs) as net_rs,
+                  MAX(closed_at) as last_trade
+           FROM shadow_trades
+           WHERE date(closed_at) = date('now')
+           GROUP BY strategy"""
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_shadow_trades(
+    conn: sqlite3.Connection,
+    strategy: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    if strategy:
+        rows = conn.execute(
+            "SELECT * FROM shadow_trades WHERE strategy=? ORDER BY closed_at DESC LIMIT ?",
+            (strategy, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM shadow_trades ORDER BY closed_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
