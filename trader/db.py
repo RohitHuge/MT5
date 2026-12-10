@@ -242,6 +242,42 @@ def insert_shadow_trade(conn: sqlite3.Connection, strategy: str, trade: dict) ->
     conn.commit()
 
 
+def restore_engine_state(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Derive (loss_streak, bars_since_close) from trade history on startup.
+
+    Called once before the engine loop starts so a redeploy does not reset
+    cooldown and loss tracking.  Returns (0, 999) on a clean slate so the
+    first arm is immediate.
+    """
+    from datetime import datetime, timezone
+
+    rows = conn.execute(
+        "SELECT net_pnl, closed_at FROM trades "
+        "WHERE closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 20"
+    ).fetchall()
+
+    if not rows:
+        return 0, 999
+
+    # bars_since_close: elapsed 5m bars since the most recent trade closed
+    try:
+        closed_dt = datetime.fromisoformat(rows[0]["closed_at"])
+        elapsed   = (datetime.now(timezone.utc) - closed_dt).total_seconds()
+        bars_since_close = max(0, int(elapsed / 300))
+    except Exception:
+        bars_since_close = 999
+
+    # loss_streak: consecutive losses counting backwards from latest trade
+    streak = 0
+    for row in rows:
+        if float(row["net_pnl"]) < 0:
+            streak += 1
+        else:
+            break
+
+    return streak, bars_since_close
+
+
 def shadow_summary_today(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """SELECT strategy,

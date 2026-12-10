@@ -19,7 +19,7 @@ import signal
 import sys
 
 from config import TradingConfig, load_env_config, load_trading_config
-from db import connect, get_config_row, init_db, upsert_state
+from db import connect, get_config_row, init_db, restore_engine_state, upsert_state
 from delta_client import DeltaClient, DeltaError
 from delta_ws import stream_ticks
 from engine import OcoEngine
@@ -85,10 +85,34 @@ async def main() -> None:
         cfg.trail_activation_pips, cfg.trail_distance_pips,
     )
 
+    # ── Restore in-memory state from DB (survives redeployment) ──────────
+    streak, bsc = restore_engine_state(conn)
+    log.info("restored state: loss_streak=%d  bars_since_close=%d", streak, bsc)
+
     # ── Engine + WS ───────────────────────────────────────────────────────
-    engine    = OcoEngine(product_id=product_id, dry_run=env.dry_run)
+    engine              = OcoEngine(product_id=product_id, dry_run=env.dry_run)
+    engine.loss_streak  = streak
+    engine.bars_since_close = bsc
     tick_q    = asyncio.Queue(maxsize=500)
     stop_evt  = asyncio.Event()
+
+    # ── Warmup: replay recent bars from API to rebuild Donchian + shadows ─
+    import time as _time
+    _now_ts    = int(_time.time())
+    _n_bars    = cfg.midpoint_bars + 10          # 30 bars = 150 min of history
+    _start_ts  = _now_ts - (_n_bars * cfg.bar_resolution_secs)
+    try:
+        raw_bars = client.candles(env.symbol, "5m", _start_ts, _now_ts)
+        raw_bars = sorted(raw_bars, key=lambda b: b["time"])
+        if len(raw_bars) > 1:
+            raw_bars = raw_bars[:-1]             # drop current incomplete bar
+        if raw_bars:
+            engine.warmup(raw_bars, cfg)
+            log.info("warmup complete: %d bars loaded into history", len(raw_bars))
+        else:
+            log.warning("warmup: no bars returned — starting cold")
+    except Exception as exc:
+        log.warning("warmup failed (%s) — starting cold, shadows need %d bars", exc, cfg.midpoint_bars)
 
     async def _run_ws():
         await stream_ticks(env.symbol, env.ws_url, tick_q, stop_evt)

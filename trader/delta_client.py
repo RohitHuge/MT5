@@ -154,6 +154,24 @@ class DeltaClient:
     def product(self, symbol: str) -> dict:
         return self._request("GET", f"/v2/products/{symbol}")
 
+    def candles(
+        self,
+        symbol:     str,
+        resolution: str = "5m",
+        start:      int = 0,
+        end:        int = 0,
+    ) -> list[dict]:
+        """Fetch OHLCV history bars. Public endpoint — no signing required.
+
+        Returns a list of dicts with keys: time, open, high, low, close, volume.
+        Sorted oldest→newest by the caller.
+        """
+        result = self._request("GET", "/v2/history/candles", params={
+            "symbol": symbol, "resolution": resolution,
+            "start":  start,  "end":        end,
+        })
+        return result if isinstance(result, list) else []
+
     # ── account ──────────────────────────────────────────────────────────────
 
     def get_balance(self) -> dict[str, float]:

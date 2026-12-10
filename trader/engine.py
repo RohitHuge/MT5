@@ -410,7 +410,7 @@ class OcoEngine:
         tr = self.trade
         if tr is None:
             return
-        threshold = tr.initial_sl * 2.0
+        threshold = abs(tr.entry - tr.initial_sl) * 2.0
         emergency_hit = (
             (tr.direction == "BUY"  and bid <= tr.entry - threshold) or
             (tr.direction == "SELL" and ask >= tr.entry + threshold)
@@ -559,6 +559,38 @@ class OcoEngine:
         sign  = 1.0 if tr.direction == "BUY" else -1.0
         pips = (price - tr.entry) * sign / PIP
         return pips * PIP * BASE_QTY * tr.contracts
+
+    def warmup(self, raw_bars: list[dict], cfg) -> None:
+        """Replay historical bars to rebuild Donchian history and shadow state.
+
+        Called once at startup before the tick loop begins.  raw_bars must be
+        sorted oldest→newest and must NOT include the current incomplete bar.
+        Shadow strategies run their full step() logic so bsc/streak/bar_history
+        are all reconstructed — no DB writes happen (on_bar_close is not called).
+        """
+        for bar in raw_bars:
+            h  = float(bar["high"])
+            l  = float(bar["low"])
+            c  = float(bar["close"])
+            dt = datetime(
+                *__import__("time").gmtime(int(bar["time"]))[:6],
+                tzinfo=timezone.utc,
+            )
+
+            self._bar_history.append((h, l))
+            while len(self._bar_history) > cfg.midpoint_bars:
+                self._bar_history.popleft()
+
+            for s in self.shadow.strategies:
+                s.step(h, l, c, dt)
+
+        log.info(
+            "warmup: %d bars replayed  history=%d  streak=%d  bsc=%d",
+            len(raw_bars),
+            len(self._bar_history),
+            self.loss_streak,
+            self.bars_since_close,
+        )
 
     def stop(self) -> None:
         self._running = False
