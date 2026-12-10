@@ -10,8 +10,6 @@
 
 ## Backtest Foundation (60 days, real Delta prod API data)
 
-These numbers are the reason every parameter below is what it is.
-
 | Variant | Win Rate | Net (30d) | Notes |
 |---|---|---|---|
 | Baseline (10-bar cooldown) | 73.2% | $182 | No filters |
@@ -20,587 +18,288 @@ These numbers are the reason every parameter below is what it is.
 | **Dynamic cooldown** (win=5/loss=15/streak3=30) | **78.4%** | **Best risk-adjusted** | ← recommended |
 | NY + weekday + dynamic cooldown | 79.1% | — | Full combo |
 
-**Dollar-per-pip for BTCUSD linear perp:**
-`1 pip ($0.50) × 0.001 BTC/contract × N contracts`
-→ At 10 contracts: $0.005/pip · 100-pip winner = $0.50 (Rs 43)
+**Critical design rule:** Backtest used 5m OHLC candles. Live must match exactly.
+SL and trailing are checked **only at candle close** — not on every tick. This is
+what produced the 78.5% WR. Tick-level SL kills trades that the backtest survived
+(wick touches SL mid-candle, then price recovers and closes profitable).
 
 ---
 
-## Repository Layout (current state — post-cleanup)
+## Phase Status (as of 2026-12-10)
+
+```
+[✅] Phase 1  — Config constants (PIP, BASE_QTY, FEE_RATE, bar_resolution_secs)
+[✅] Phase 2  — DB schema migration (bar_resolution_secs, cooldown_bars columns)
+[✅] Phase 3  — Engine: 5m bar resolution + correct BTC P&L formula
+[✅] Phase 4  — Engine: dynamic cooldown + NY session + Saturday filter
+[🔄] Phase 4B — Engine: candle-close SL + candle-close trail  ← NEXT
+[🔄] Phase 5  — DRY_RUN validation (running on Coolify, ticks confirmed)
+[ ]  Phase 6  — Testnet live orders (20+ trades, WR ≥ 55%)
+[ ]  Phase 7  — Production (1 → 10 → 50 contracts)
+```
+
+---
+
+## Repository Layout
 
 ```
 E:\PROJECTS\MT5-delta\
-  trader/           engine.py  config.py  db.py  delta_ws.py  delta_client.py  main.py
-  api/              main.py  db.py  models.py
-  ui/               src/  Dockerfile  nginx.conf
-  experiments/delta/          Delta client library (dependency of scripts)
-  scripts/delta_*.py          25 diagnostic + paper-trading scripts
-  analysis/                   backtest_delta_oco.py  btc_oco_analysis.py
+  trader/     engine.py  config.py  db.py  delta_ws.py  delta_client.py  main.py
+  api/        main.py  db.py  models.py
+  ui/         src/  Dockerfile  nginx.conf
   docker-compose.yml
   .env.example.delta
 ```
 
-**What is already built:** full 3-service app (trader + api + ui), state machine,
-software SL, trailing ratchet, DRY_RUN mode, SQLite schema, WebSocket dashboard.
-
-**What is not yet correct:** instrument constants are XAUTUSD-calibrated.
-Everything below fixes that.
+**Live deployment:** https://deltaapi.qdeploy.online  
+**Branch:** feat/delta-exchange → auto-deploys on push via Coolify
 
 ---
 
-## Phase Map
-
-```
-Phase 1  ──► Phase 2  ──► Phase 3  ──► Phase 4  ──► Phase 5  ──► Phase 6
- Config      DB Schema    Engine       Engine        DRY_RUN      Live +
- Constants   Migration    Bar + PnL    Risk          Validation   Scale
-```
-
-Phases 1–3 are code changes only (no running system required).  
-Phase 4 starts after 1–3 are done.  
-Phase 5 is testnet with real orders.  
-Phase 6 is production.
-
----
-
-## Phase 1 — Instrument Constants & Config Defaults
-
-**Files:** `trader/config.py`, `docker-compose.yml`, `.env.example.delta`  
-**Goal:** Replace all XAUTUSD-calibrated constants with BTCUSD values.
-
-### P1-T1 — Fix instrument constants in `trader/config.py`
-
-Change the three module-level constants:
-
-| Constant | Old value | New value | Reason |
-|---|---|---|---|
-| `PIP` | `0.10` | `0.50` | BTCUSD min tick = $0.50 |
-| `CONTRACT_OZ` | `0.001` | remove | Misleading name for BTC |
-| `BASE_QTY` | _(add)_ | `0.001` | 1 BTCUSD contract = 0.001 BTC |
-| `FEE_RATE` | _(add)_ | `0.0005` | Delta taker fee = 0.05% of notional |
-| `FEE_PER_CONTRACT_SIDE` | `0.00038706` | remove | Was flat XAUTUSD fee — wrong for BTC |
-
-**Add two new TradingConfig fields** (read from DB, hot-reloadable):
-
-| Field | Default | Reason |
-|---|---|---|
-| `bar_resolution_secs` | `300` | 5-minute bars (backtest basis) |
-| `cooldown_bars` | `10` | 10-bar cooldown between trades (50 min) |
-
-**Update TradingConfig defaults** to BTC-validated values:
-
-| Field | Old default | New default | Reason |
-|---|---|---|---|
-| `contracts` | `50` | `1` | Start tiny — scale after validation |
-| `initial_sl_pips` | `10` | `20` | BTC needs wider SL (20 × $0.50 = $10) |
-| `trail_activation_pips` | `2` | `12` | Activate trail at 12 pips profit |
-| `trail_distance_pips` | `2` | `8` | Trail 8 pips behind peak |
-| `trail_step_pips` | `2` | `4` | Ratchet in 4-pip steps |
-| `midpoint_bars` | `20` | `20` | Keep — 20 × 5m = 100 min Donchian |
-| `max_holding_bars` | `240` | `48` | 240 × 1m was 4h; 48 × 5m = 4h |
-| `pending_expiry_bars` | `2` | `2` | 2 × 5m = 10 min OCO expiry |
-| `max_daily_loss_usd` | `3.0` | `2.0` | Small account protection |
-
-**Update default symbol:**
-```python
-symbol = (os.getenv("DELTA_SYMBOL") or "BTCUSD").strip().upper()
-```
-
-### P1-T2 — Update `docker-compose.yml`
-
-Change the trader environment default:
-```yaml
-- DELTA_SYMBOL=${DELTA_SYMBOL:-BTCUSD}    # was XAUTUSD
-```
-
-### P1-T3 — Update `.env.example.delta`
-
-```
-DELTA_ENV=testnet
-DELTA_API_KEY=your_key_here
-DELTA_API_SECRET=your_secret_here
-DELTA_SYMBOL=BTCUSD
-DRY_RUN=true
-LOG_LEVEL=INFO
-```
-
-### P1-T4 — Verify config loads cleanly
-
-```bash
-cd E:/PROJECTS/MT5-delta
-python -c "
-import sys; sys.path.insert(0,'trader')
-from config import load_env_config, TradingConfig, PIP, BASE_QTY, FEE_RATE
-print('PIP:', PIP)
-print('BASE_QTY:', BASE_QTY)
-print('FEE_RATE:', FEE_RATE)
-cfg = TradingConfig()
-print('bar_resolution_secs:', cfg.bar_resolution_secs)
-print('cooldown_bars:', cfg.cooldown_bars)
-print('initial_sl_pips:', cfg.initial_sl_pips)
-"
-```
-
-Expected: `PIP: 0.5 | BASE_QTY: 0.001 | FEE_RATE: 0.0005 | bar_resolution_secs: 300 | cooldown_bars: 10`
-
----
-
-## Phase 2 — DB Schema Migration
-
-**File:** `trader/db.py`  
-**Goal:** Add `bar_resolution_secs` and `cooldown_bars` columns to the config table,
-and update the seed row defaults to BTC values.
-
-### P2-T1 — Add columns to `config` table DDL
-
-In the `SCHEMA` string inside `db.py`, add two columns to the `config` table:
-
-```sql
-bar_resolution_secs    INTEGER NOT NULL DEFAULT 300,
-cooldown_bars          INTEGER NOT NULL DEFAULT 10,
-```
-
-Place them after `max_daily_loss_usd` and before `updated_at`.
-
-### P2-T2 — Add `ALTER TABLE` migration block
-
-Existing deployed databases won't have these columns.
-Add a migration guard inside `init_db()` after `conn.executescript(SCHEMA)`:
-
-```python
-for col, definition in [
-    ("bar_resolution_secs", "INTEGER NOT NULL DEFAULT 300"),
-    ("cooldown_bars",        "INTEGER NOT NULL DEFAULT 10"),
-]:
-    try:
-        conn.execute(f"ALTER TABLE config ADD COLUMN {col} {definition}")
-        conn.commit()
-    except Exception:
-        pass   # column already exists
-```
-
-### P2-T3 — Update seed config row defaults
-
-In the `INSERT OR IGNORE INTO config` seed block, update:
-
-```sql
-INSERT OR IGNORE INTO config (
-    id, contracts, distance_pips, initial_sl_pips,
-    trail_activation_pips, trail_distance_pips, trail_step_pips,
-    midpoint_bars, max_holding_bars, pending_expiry_bars,
-    max_daily_loss_usd, bar_resolution_secs, cooldown_bars, updated_at
-) VALUES (
-    1, 1, 10.0, 20.0,
-    12.0, 8.0, 4.0,
-    20, 48, 2,
-    2.0, 300, 10, datetime('now')
-);
-```
-
-### P2-T4 — Update `get_config_row` to include new columns
-
-Confirm the `SELECT *` or named-column select in `get_config_row()` will return
-the two new columns. If it uses `SELECT *`, no change needed. If it names columns,
-add `bar_resolution_secs` and `cooldown_bars`.
-
-### P2-T5 — Verify schema
-
-```bash
-python -c "
-import sys; sys.path.insert(0,'trader')
-import sqlite3; from db import connect, init_db
-conn = connect('/tmp/test_btc.db')
-init_db(conn)
-row = conn.execute('SELECT * FROM config').fetchone()
-print(dict(row))
-"
-```
-
-Expected: row contains `bar_resolution_secs=300` and `cooldown_bars=10`.
-
----
-
-## Phase 3 — Engine: Bar Resolution + P&L Formula
+## Phase 4B — Candle-Close SL + Candle-Close Trail
 
 **File:** `trader/engine.py`  
-**Goal:** Fix the two hard bugs — 1-minute bars and wrong P&L math.
+**Goal:** Move all SL and trailing logic from per-tick to per-bar-close.
+This makes live execution identical to the backtest, eliminating wick-induced
+premature exits that the backtest never experienced.
 
-### P3-T1 — Fix bar boundary to use `bar_resolution_secs`
+### Why this matters
 
-**Current (line ~114):**
-```python
-minute = ts // 60
+```
+Mid-candle wick scenario:
+  bar_high: 50,300  bar_low: 49,850  bar_close: 50,200
+  SL at:    49,900
+
+Backtest (candle-close SL): bar_low=49,850 < SL=49,900 → CLOSE at 49,900
+Tick-level SL (current):    tick at 49,850 fires SL mid-candle → CLOSE at 49,870 (slippage)
+
+Result difference: same close, but tick SL also closes trades the backtest
+would have kept open (when bar_low briefly touches SL then bar_close recovers above it).
 ```
 
-**Replace with:**
+The fix: check `bar_low` / `bar_high` at **candle close**, not every tick.
+
+### P4B-T1 — Track bar High and Low during each candle
+
+`self.bar_high` and `self.bar_low` are already tracked in the tick loop:
 ```python
-minute = ts // cfg.bar_resolution_secs
+self.bar_high = max(self.bar_high, mid)
+self.bar_low  = min(self.bar_low,  mid)
+```
+No change needed. These become the candle's H/L at close.
+
+### P4B-T2 — Remove per-tick SL/trail management
+
+In the tick loop inside `run()`, **remove** the ACTIVE state dispatch:
+```python
+# REMOVE THIS:
+elif self.state == "ACTIVE":
+    await self._manage(ts, bid, ask, conn, client, cfg)
 ```
 
-The variable name `minute` can stay — it's now "bar number" not "minute number".
-Both `bar_minute` comparisons (`self.bar_minute == 0`, `minute != self.bar_minute`) work unchanged.
-
-> **Why this matters:** At 5m resolution, the engine arms OCO once per 5 minutes
-> instead of every 60 seconds. The backtest ran at 5m. Using 1m in live creates
-> 5× more trades than the backtest, destroying the win rate.
-
-### P3-T2 — Pass `bar_resolution_secs` from TradingConfig into bar logic
-
-`cfg.bar_resolution_secs` must be accessible where `ts // cfg.bar_resolution_secs`
-is evaluated. `cfg` is already in scope in the `run()` loop — no structural changes needed.
-
-### P3-T3 — Fix gross P&L formula in `_close_trade()`
-
-**Current (line ~397):**
+Replace with emergency-only tick check (flash crash guard):
 ```python
-gross_pnl = (exit_price - tr.entry) * sign * tr.contracts * CONTRACT_OZ
-fee       = FEE_PER_CONTRACT_SIDE * tr.contracts * 2
+elif self.state == "ACTIVE" and self.trade is not None:
+    await self._emergency_check(bid, ask, conn, client, cfg)
 ```
 
-**Replace with:**
-```python
-pips      = (exit_price - tr.entry) * sign / PIP
-gross_pnl = pips * PIP * BASE_QTY * tr.contracts
-notional  = tr.entry * BASE_QTY * tr.contracts
-fee       = notional * FEE_RATE * 2
-```
+### P4B-T3 — Add candle-close SL + trail in `_on_bar_close()`
 
-**Verification example:**
-- Entry: $95,000 | Exit: $95,100 | Direction: BUY | Contracts: 1
-- pips = (95100 - 95000) × 1 / 0.50 = 200 pips
-- gross = 200 × 0.50 × 0.001 × 1 = **$0.10**
-- notional = 95000 × 0.001 × 1 = $95
-- fee = $95 × 0.0005 × 2 = **$0.095**
-- net = $0.10 − $0.095 = **$0.005** (Rs 0.43)
-
-> At 1 contract, profits are tiny. This is correct — start at 1 contract to validate
-> the logic, then scale. At 50 contracts: net = $0.25 (Rs 21) per 200-pip move.
-
-### P3-T4 — Fix unrealised P&L formula in `_unrealised()`
-
-**Current:**
-```python
-return (price - tr.entry) * sign * tr.contracts * CONTRACT_OZ
-```
-
-**Replace with:**
-```python
-pips = (price - tr.entry) * sign / PIP
-return pips * PIP * BASE_QTY * tr.contracts
-```
-
-### P3-T5 — Update imports at top of `engine.py`
+After the PENDING expiry check, before `_arm_oco()`, add:
 
 ```python
-from config import (
-    BASE_QTY, FEE_RATE, INR_RATE, PIP,
-    TradingConfig, load_trading_config,
-)
+if self.state == "ACTIVE" and self.trade is not None:
+    tr = self.trade
+    closed = await self._candle_close_manage(
+        conn, client, cfg, bid, ask,
+        self.bar_high, self.bar_low,   # just-completed candle's H/L
+    )
+    if closed:
+        return
 ```
 
-Remove `CONTRACT_OZ` and `FEE_PER_CONTRACT_SIDE` from the import.
+### P4B-T4 — Implement `_candle_close_manage()`
+
+```python
+async def _candle_close_manage(
+    self, conn, client, cfg, bid, ask, bar_high, bar_low
+) -> bool:
+    """Check SL and update trail at candle close. Returns True if trade closed."""
+    tr = self.trade
+    assert tr is not None
+
+    # ── SL check using candle High/Low (matches backtest) ─────────────────
+    sl_hit = (tr.direction == "BUY"  and bar_low  <= tr.current_sl) or \
+             (tr.direction == "SELL" and bar_high >= tr.current_sl)
+
+    if sl_hit:
+        exit_price = tr.current_sl   # assume fill at SL (backtest assumption)
+        reason = "TRAIL" if tr.trailing else "SL"
+
+        if not self.dry_run:
+            close_side = "sell" if tr.direction == "BUY" else "buy"
+            try:
+                cr = await asyncio.to_thread(client.place_order, {
+                    "product_id":  self.pid,
+                    "size":        tr.contracts,
+                    "side":        close_side,
+                    "order_type":  "market_order",
+                    "reduce_only": True,
+                })
+                exit_price = float(cr.get("average_fill_price") or 0) or exit_price
+            except DeltaError as exc:
+                if "no_position_for_reduce_only" in str(exc):
+                    log.warning("position already flat — reconciling")
+                else:
+                    log.error("SL close failed: %s — retrying next bar", exc)
+                    return False
+
+        await self._close_trade(conn, client, cfg, bid, ask, reason, exit_price=exit_price)
+        return True
+
+    # ── Trail update using candle High/Low ────────────────────────────────
+    if tr.direction == "BUY":
+        new_peak = max(tr.peak, bar_high)
+        if new_peak > tr.peak:
+            tr.peak = new_peak
+        profit = tr.peak - tr.entry
+        if profit >= cfg.trail_activation:
+            cand = round(tr.peak - cfg.trail_distance, 2)
+            if cand > tr.current_sl + cfg.trail_step:
+                log.info("TRAIL BUY %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
+                tr.current_sl = cand
+                tr.trailing   = True
+    else:
+        new_peak = min(tr.peak, bar_low)
+        if new_peak < tr.peak:
+            tr.peak = new_peak
+        profit = tr.entry - tr.peak
+        if profit >= cfg.trail_activation:
+            cand = round(tr.peak + cfg.trail_distance, 2)
+            if cand < tr.current_sl - cfg.trail_step:
+                log.info("TRAIL SELL %.2f -> %.2f (peak %.2f)", tr.current_sl, cand, tr.peak)
+                tr.current_sl = cand
+                tr.trailing   = True
+
+    return False
+```
+
+### P4B-T5 — Add emergency tick-level check (flash crash only)
+
+```python
+async def _emergency_check(self, bid, ask, conn, client, cfg) -> None:
+    """Fires only on catastrophic price moves (2× initial SL). Protects against
+    flash crashes and exchange outages. NOT part of normal SL logic."""
+    tr = self.trade
+    if tr is None:
+        return
+    emergency_distance = tr.initial_sl * 2.0
+    emergency_hit = (
+        (tr.direction == "BUY"  and bid <= tr.entry - emergency_distance) or
+        (tr.direction == "SELL" and ask >= tr.entry + emergency_distance)
+    )
+    if emergency_hit:
+        log.warning("EMERGENCY SL at %.2f (2× initial distance)", bid if tr.direction == "BUY" else ask)
+        exit_price = bid if tr.direction == "BUY" else ask
+        if not self.dry_run:
+            try:
+                cr = await asyncio.to_thread(client.place_order, {
+                    "product_id":  self.pid,
+                    "size":        tr.contracts,
+                    "side":        "sell" if tr.direction == "BUY" else "buy",
+                    "order_type":  "market_order",
+                    "reduce_only": True,
+                })
+                exit_price = float(cr.get("average_fill_price") or 0) or exit_price
+            except DeltaError as exc:
+                log.error("emergency close failed: %s", exc)
+                return
+        await self._close_trade(conn, client, cfg, bid, ask, "EMERGENCY", exit_price=exit_price)
+```
+
+### P4B-T6 — Verify in DRY_RUN
+
+After implementing, restart the DRY_RUN. Confirm in logs:
+- No `TRAIL` or `SL` events appear between bar closes
+- `TRAIL` events appear only immediately after `bar close` log lines
+- Emergency SL never fires in normal conditions
+
+### Design decision — no Delta native trailing stop
+
+Delta Exchange supports server-side trailing stops (via `trail_amount` field on
+`stop_market_order`). These are **not used** in this strategy because:
+- Delta's trailing fires on Mark Price ticks (200+ per 5m candle)
+- Backtest checked SL only at candle close — a fundamentally different frequency
+- Using Delta's tick-level trail would cause more SL hits than the backtest predicted
+- The wick-tolerance that produced 78.5% WR requires candle-close SL checking
+
+For crash protection, the emergency check at 2× SL replaces the need for
+server-side stops. If the bot crashes, `flatten.py` can be run manually.
 
 ---
 
-## Phase 4 — Engine: Risk Controls
+## Phase 5 — DRY_RUN Validation (in progress)
 
-**File:** `trader/engine.py`  
-**Goal:** Add cooldown counter, weekday filter, and dynamic cooldown support.
+**Deployment:** Coolify → https://deltaapi.qdeploy.online  
+**Status:** Ticks confirmed flowing. Bar closes confirmed. ARM not yet observed (needs 25+ min from start).
 
-### P4-T1 — Add `bars_since_close` counter to `OcoEngine.__init__()`
-
-```python
-self.bars_since_close = 0   # bars elapsed since last trade closed
-```
-
-### P4-T2 — Increment counter on every bar close
-
-In `_on_bar_close()`, at the top of the method, before any other logic:
-
-```python
-if self.state in ("WAITING", "STOPPED"):
-    self.bars_since_close += 1
-```
-
-### P4-T3 — Guard `_arm_oco()` with cooldown check
-
-At the top of `_arm_oco()`, before the bar-history length check:
-
-```python
-if self.bars_since_close < cfg.cooldown_bars:
-    log.debug("cooldown %d/%d bars", self.bars_since_close, cfg.cooldown_bars)
-    return
-```
-
-### P4-T4 — Reset counter on trade close
-
-At the end of `_close_trade()`, before `self.state = "WAITING"`:
-
-```python
-self.bars_since_close = 0
-```
-
-### P4-T5 — Add weekday filter to `_arm_oco()`
-
-After the cooldown check, add:
-
-```python
-from datetime import datetime, timezone
-weekday = datetime.now(timezone.utc).weekday()   # 0=Mon … 6=Sun
-if weekday >= 5:   # Saturday=5, Sunday=6
-    log.debug("weekday filter: skipping arm on %s", ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][weekday])
-    return
-```
-
-> **Why:** Backtest found 56% WR on Saturdays, 66% on Sundays vs 75-80% on weekdays.
-> All 5 losing days in the 60-day period were Sat/Sun.
-
-### P4-T6 — Add `cooldown_bars` field to `TradingConfig.distance` property block
-
-Confirm `TradingConfig.bar_resolution_secs` and `TradingConfig.cooldown_bars` have
-no computed property (they are raw ints — no conversion needed). No change required,
-just verify they are present after Phase 1.
-
-### P4-T7 — (Optional) NY session filter
-
-If the weekday filter alone isn't enough, add after the weekday check:
-
-```python
-hour_utc = datetime.now(timezone.utc).hour
-if not (13 <= hour_utc < 21):   # NY session 13:00–21:00 UTC (6:30–2:30 AM IST)
-    log.debug("session filter: outside NY window (UTC %02d:xx)", hour_utc)
-    return
-```
-
-> This is optional. NY filter alone gave 76.5% WR. Weekday+NY combo gave 79.1%.
-> Start with weekday-only (simpler), add session filter after validation.
+### Checklist
+- [✅] Bot starts cleanly (`env=prod dry_run=True`)
+- [✅] Real BTCUSD ticks flowing (bid/ask updating)
+- [✅] Start command processed via API
+- [✅] 5m bar closes firing (`bar close state=WAITING bars=N`)
+- [✅] AUTO_START=true env var added (survives Coolify redeploys)
+- [ ]  First ARM event observed (PENDING state, buy_stop/sell_stop populated)
+- [ ]  First simulated fill logged (`[DRY] simulated fill entry=X sl=Y`)
+- [ ]  First simulated close logged (`CLOSED BUY entry=X exit=Y net=$Z`)
+- [ ]  P&L math correct (verify manually against formula)
+- [ ]  Candle-close SL confirmed (no SL events between bar closes)
+- [ ]  Run 24h+ without crash
 
 ---
 
-## Phase 5 — DRY_RUN Validation
+## Phase 6 — Testnet Live Orders
 
-**Goal:** Run the complete fixed bot locally against testnet with no real orders.
-Confirm every change from Phases 1–4 behaves correctly before touching real money.
+**Gate:** Phase 5 complete + Phase 4B implemented and confirmed in DRY_RUN.
 
-### P5-T1 — Set up environment
+### Steps
+1. Add testnet API keys to Coolify env
+2. Set `DELTA_ENV=testnet`, `DRY_RUN=false`
+3. Confirm `BTCUSD` product_id on testnet via `/v2/products/BTCUSD`
+4. Watch first live fill: `LIVE fill entry=X sl=Y (slippage Z pips)`
+5. Watch first live SL: order fires at candle close, position goes flat
+6. Run 48h minimum, minimum 20 trades
 
-Create a local `.env` file (gitignored — never commit):
-```
-DELTA_ENV=testnet
-DELTA_API_KEY=<your testnet key>
-DELTA_API_SECRET=<your testnet secret>
-DELTA_SYMBOL=BTCUSD
-DRY_RUN=true
-DB_PATH=./test_btc.db
-LOG_LEVEL=DEBUG
-```
-
-### P5-T2 — Run trader in DRY_RUN mode
-
-```bash
-cd E:/PROJECTS/MT5-delta/trader
-pip install -r requirements.txt
-python main.py
-```
-
-### P5-T3 — Verify 5-minute bar closes
-
-Watch logs. Expected output every 5 minutes:
-```
-bar close  state=WAITING  bars=N
-ARM #1  ref=95123.50  BUY>95133.50  SELL<95113.50
-```
-
-If you see `ARM` every 60 seconds → bar resolution fix (P3-T1) was not applied.
-
-### P5-T4 — Verify cooldown is enforced
-
-After a [DRY] trade closes, check logs show:
-```
-cooldown 1/10 bars
-cooldown 2/10 bars
-...
-cooldown 9/10 bars
-ARM #2  ref=...
-```
-
-If the bot arms immediately after close → cooldown (P4-T3) was not applied.
-
-### P5-T5 — Verify P&L calculation
-
-After a [DRY] trade closes, check the log line:
-```
-CLOSED BUY entry=95000.00 exit=95050.00 gross=$0.05 fee=$0.09 net=$-0.04
-```
-
-Manual check: 100-pip move × $0.0005/pip/contract = $0.05 gross.
-Fee = $95 notional × 0.0005 × 2 = $0.095. Net = -$0.045.
-(A 100-pip move barely covers fees at 1 contract — this is correct and expected.)
-
-### P5-T6 — Verify weekday filter
-
-If running on Saturday or Sunday, confirm logs show:
-```
-weekday filter: skipping arm on Saturday
-```
-
-### P5-T7 — Verify DB state via API
-
-Start the api service pointing to the same DB:
-```bash
-cd E:/PROJECTS/MT5-delta/api
-DB_PATH=../trader/test_btc.db uvicorn main:app --port 8000
-```
-
-Check `GET /api/state` returns live state with correct BTC prices.
-Check `GET /api/trades` shows trades with correct P&L after DRY_RUN closes.
-
-### P5-T8 — Run for 1 full trading day (weekday)
-
-Leave DRY_RUN running for a full day. At end of day verify:
-- Bar count is `~288` (1440 min / 5 = 288 bars)
-- Trade count is roughly `10–30` (backtest avg ~27/day)
-- All net_pnl values are tiny negatives at 1 contract (fees dominate) — this is expected
-- No crashes, no orphaned state
+**Pass gate:** WR ≥ 55% over 20 trades, no orphaned positions, no double-closes.
 
 ---
 
-## Phase 6 — Live Testnet (Real Orders, Small Size)
+## Phase 7 — Production
 
-**Goal:** Run with real API calls on testnet. Verify order placement, fill reconciliation,
-and SL execution work correctly.
+**Gate:** Phase 6 complete, 20+ testnet trades, WR ≥ 55%.
 
-### P6-T1 — Confirm testnet BTCUSD product ID
-
-```bash
-python scripts/delta_spec_check.py
+### Scaling ladder
+```
+contracts=1   → validation   (first 30 trades — confirm execution, not P&L)
+contracts=10  → calibration  (trades 31–130, WR check at each 10-trade block)
+contracts=50  → target run   (trades 130+, WR ≥ 60%)
+contracts=100 → aggressive   (only if WR ≥ 65% over 200 trades)
 ```
 
-Note the `product_id` for `BTCUSD` on testnet — needed for `main.py`.
-
-### P6-T2 — Set DRY_RUN=false on testnet
-
-```
-DELTA_ENV=testnet
-DRY_RUN=false
-```
-
-Start with `contracts=1`. Monitor logs for:
-```
-LIVE fill entry=95023.50 sl=94983.50 (slippage 0.00 pips)
-```
-
-### P6-T3 — Verify SL execution
-
-Watch a trade hit its SL. Confirm:
-- `place_order(reduce_only=True)` fires correctly
-- Exit price is logged
-- DB trade row has `closed_at` and correct `net_pnl`
-- Position is flat on Delta (verify via dashboard or `delta_state_check.py`)
-
-### P6-T4 — Verify flatten command
-
-Send `POST /api/control {"action":"flatten"}`.
-Confirm position closes and state transitions to WAITING.
-
-### P6-T5 — Run 48 hours on testnet
-
-Minimum 20 trades before proceeding to production.
-If WR < 55% over 20 trades on testnet: stop, diagnose before going live.
+Never jump more than 5× at once. Never scale during a drawdown streak (3+ losses).  
+Scale up via `PATCH /api/config {"contracts": N}` — takes effect within 60 seconds.
 
 ---
 
-## Phase 7 — Production Go-Live
+## Security Constraints (non-negotiable)
 
-**Goal:** Real money, controlled size, monitored closely.
-
-### P7-T1 — Get production BTCUSD product ID
-
-```bash
-DELTA_ENV=prod python scripts/delta_spec_check.py
-```
-
-### P7-T2 — Start at 1 contract, prod, DRY_RUN=false
-
-```
-DELTA_ENV=prod
-DRY_RUN=false
-contracts=1
-```
-
-Expected P&L at 1 contract: negligible (fees eat most profits).
-**Purpose:** confirm live execution, not make money yet.
-
-### P7-T3 — Monitor first 3 days
-
-Check after every 10 trades:
-- Win rate ≥ 60% (backtest was 78%; live slippage and spread will reduce this)
-- No orphaned open positions
-- DB matches exchange position exactly
-
-### P7-T4 — Scale to 10 contracts after validation
-
-After 30+ trades with WR ≥ 60%:
-- Change `contracts=10` via `PATCH /api/config`
-- Expected: Rs 5–15 per winning trade (10 contracts × ~100 pips × Rs 0.043/pip)
-
-### P7-T5 — Scale to 50 contracts (target run rate)
-
-After 100+ trades with WR ≥ 60% at 10 contracts:
-- Change `contracts=50`
-- Expected: Rs 25–75 per winning trade
-- Target daily: Rs 100–200 on ~27 trades/day
-
-### P7-T6 — Scaling rule
-
-```
-contracts=1    validation   (1–30 trades)
-contracts=10   calibration  (31–130 trades, WR check)
-contracts=50   target       (130+ trades, WR ≥ 60%)
-contracts=100  aggressive   (only if WR ≥ 65% over 200 trades)
-```
-
-Never jump more than 5× at a time. Never scale during a drawdown streak.
+1. Never commit `.env` — API keys in Coolify env vars only
+2. `contracts` ≤ 10 until 50+ live trades validated
+3. Always leave account flat — `scripts/delta_flatten.py` if interrupted
+4. `DRY_RUN=true` for every first run in a new environment
+5. `DELTA_API_KEY` / `DELTA_API_SECRET` never in repo
 
 ---
 
-## Security Constraints (non-negotiable, carry forward from all sessions)
-
-1. **Never commit `.env`** — API keys go in Coolify env vars only
-2. **`delta_live_testnet.py` hard-exits if `DELTA_ENV != testnet`** — do not weaken
-3. **Keep `contracts` small** (1–10) while validating; scale only after WR confirmed
-4. **Always leave the account flat** — if a run is interrupted, run `scripts/delta_flatten.py`
-5. **`DRY_RUN=true` for every first run** in a new environment
-
----
-
-## Execution Checklist (phases in order)
-
-```
-[ ] Phase 1 — config.py constants + TradingConfig defaults + compose + env
-[ ] Phase 2 — db.py schema (new columns + migration + seed row)
-[ ] Phase 3 — engine.py bar resolution + P&L formula
-[ ] Phase 4 — engine.py cooldown counter + weekday filter
-[ ] Phase 5 — DRY_RUN validation (1 full trading day, check all 8 tasks)
-[ ] Phase 6 — Testnet live orders (48h, 20+ trades, WR ≥ 55%)
-[ ] Phase 7 — Production (1 contract → 10 → 50, following scaling rule)
-```
-
----
-
-## Open Questions (decide before Phase 7)
-
-1. **Session filter (P4-T7):** Weekday-only or weekday + NY session? NY adds ~3% WR
-   but cuts trade count by ~60%. Start weekday-only, revisit after 100 live trades.
-
-2. **Dynamic cooldown:** Backtest best variant was `win=5bars / loss=15bars / streak3=30bars`.
-   This is not in Phase 4 above (only static 10-bar cooldown). Add in a Phase 4B
-   if static cooldown underperforms after 50+ live trades.
-
-3. **Contracts at start:** `contracts=1` means near-zero P&L after fees. This is intentional
-   for validation. Accept it for the first 30 trades.
-
----
-
-*Plan authored 2026-12-09. Based on 60-day backtest of real BTCUSD 5m data from Delta prod API.*  
-*No code changes made in this document — all changes are in Phases 1–4.*
+*Plan last updated: 2026-12-10*  
+*Backtest basis: 60 days real BTCUSD 5m data from Delta prod API (Oct–Dec 2026)*
