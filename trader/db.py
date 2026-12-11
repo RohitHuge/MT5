@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS state (
     unrealised_pnl  REAL,
     bars_held       INTEGER DEFAULT 0,
     trailing        INTEGER DEFAULT 0,
+    loss_streak     INTEGER DEFAULT 0,
+    bars_since_close INTEGER DEFAULT 0,
     updated_at      TEXT    NOT NULL
 );
 
@@ -64,6 +66,7 @@ CREATE TABLE IF NOT EXISTS config (
     bar_resolution_secs    INTEGER NOT NULL DEFAULT 300,
     cooldown_bars          INTEGER NOT NULL DEFAULT 10,
     emergency_multiplier   REAL    NOT NULL DEFAULT 4.0,
+    cooldown_enabled       INTEGER NOT NULL DEFAULT 1,
     updated_at             TEXT    NOT NULL
 );
 
@@ -127,9 +130,19 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("bar_resolution_secs",   "INTEGER NOT NULL DEFAULT 300"),
         ("cooldown_bars",         "INTEGER NOT NULL DEFAULT 10"),
         ("emergency_multiplier",  "REAL    NOT NULL DEFAULT 4.0"),
+        ("cooldown_enabled",      "INTEGER NOT NULL DEFAULT 1"),
     ]:
         try:
             conn.execute(f"ALTER TABLE config ADD COLUMN {col} {definition}")
+            conn.commit()
+        except Exception:
+            pass  # column already exists
+    for col, definition in [
+        ("loss_streak",      "INTEGER DEFAULT 0"),
+        ("bars_since_close", "INTEGER DEFAULT 0"),
+    ]:
+        try:
+            conn.execute(f"ALTER TABLE state ADD COLUMN {col} {definition}")
             conn.commit()
         except Exception:
             pass  # column already exists
@@ -140,13 +153,13 @@ def init_db(conn: sqlite3.Connection) -> None:
             trail_activation_pips, trail_distance_pips, trail_step_pips,
             midpoint_bars, max_holding_bars, pending_expiry_bars,
             max_daily_loss_usd, bar_resolution_secs, cooldown_bars,
-            emergency_multiplier, updated_at
+            emergency_multiplier, cooldown_enabled, updated_at
         ) VALUES (
             1, 1, 10.0, 20.0,
             12.0, 8.0, 4.0,
             20, 48, 2,
             2.0, 300, 10,
-            4.0, datetime('now')
+            4.0, 1, datetime('now')
         )
     """)
     conn.execute("""

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { LiveState } from "../hooks/useLiveFeed";
 
 const STATUS_STYLES: Record<string, string> = {
@@ -17,6 +18,20 @@ function PnlValue({ v }: { v: number | null }) {
   return <span className={cls}>{v >= 0 ? "+" : ""}{v.toFixed(4)}</span>;
 }
 
+function useBarCountdown(): number {
+  const [secsLeft, setSecsLeft] = useState(0);
+  useEffect(() => {
+    function update() {
+      const now = Math.floor(Date.now() / 1000);
+      setSecsLeft(300 - (now % 300));
+    }
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, []);
+  return secsLeft;
+}
+
 export function LivePanel({ state }: { state: LiveState | null }) {
   const status = state?.status ?? "STOPPED";
   const badge = STATUS_STYLES[status] ?? "bg-zinc-700 text-zinc-300";
@@ -24,12 +39,37 @@ export function LivePanel({ state }: { state: LiveState | null }) {
     state?.bid != null && state?.ask != null
       ? ((state.ask - state.bid) * 10).toFixed(1) + " pip"
       : "—";
+  const secsLeft = useBarCountdown();
+  const mm = String(Math.floor(secsLeft / 60)).padStart(2, "0");
+  const ss = String(secsLeft % 60).padStart(2, "0");
+
+  const bsc    = state?.bars_since_close ?? 0;
+  const streak = state?.loss_streak ?? 0;
+  const cdNeeded = streak >= 3 ? 30 : streak > 0 ? 15 : 5;
+  const cdReady  = status === "ACTIVE" || bsc >= cdNeeded;
+  const cdLabel  = cdReady
+    ? "Ready"
+    : `Cooldown ${bsc}/${cdNeeded} bars`;
 
   return (
     <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-4 space-y-4">
       <div className="flex items-center justify-between">
         <span className="text-sm font-semibold text-zinc-400 uppercase tracking-widest">Live</span>
         <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${badge}`}>{status}</span>
+      </div>
+
+      {/* Timing strip */}
+      <div className="flex items-center justify-between rounded-md bg-zinc-800/60 px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-1.5 text-zinc-400">
+          <span className="font-mono text-zinc-300">{mm}:{ss}</span>
+          <span>next bar</span>
+        </div>
+        <div className={cdReady ? "text-green-400 font-semibold" : "text-yellow-400"}>
+          {cdLabel}
+          {!cdReady && streak > 0 && (
+            <span className="ml-1 text-zinc-500">(streak {streak})</span>
+          )}
+        </div>
       </div>
 
       {/* Bid / Ask */}

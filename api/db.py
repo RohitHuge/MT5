@@ -44,9 +44,11 @@ def get_state(conn: sqlite3.Connection) -> StateData | None:
         current_sl     = d.get("current_sl"),
         peak           = d.get("peak"),
         unrealised_pnl = d.get("unrealised_pnl"),
-        bars_held      = d.get("bars_held") or 0,
-        trailing       = bool(d.get("trailing") or 0),
-        updated_at     = d.get("updated_at") or "",
+        bars_held        = d.get("bars_held") or 0,
+        trailing         = bool(d.get("trailing") or 0),
+        loss_streak      = d.get("loss_streak") or 0,
+        bars_since_close = d.get("bars_since_close") or 0,
+        updated_at       = d.get("updated_at") or "",
     )
 
 
@@ -130,6 +132,7 @@ def get_config(conn: sqlite3.Connection) -> ConfigData | None:
         pending_expiry_bars   = d["pending_expiry_bars"],
         max_daily_loss_usd    = d["max_daily_loss_usd"],
         emergency_multiplier  = float(d.get("emergency_multiplier") or 4.0),
+        cooldown_enabled      = bool(int(d.get("cooldown_enabled") or 1)),
         updated_at            = d["updated_at"],
     )
 

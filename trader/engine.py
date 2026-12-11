@@ -140,18 +140,20 @@ class OcoEngine:
             # ── write live state every tick ──────────────────────────────
             unrealised = self._unrealised(bid, ask) if self.trade else None
             upsert_state(conn,
-                status         = self.state,
-                bid            = bid,
-                ask            = ask,
-                buy_stop       = self.buy_stop  if self.state == "PENDING" else None,
-                sell_stop      = self.sell_stop if self.state == "PENDING" else None,
-                direction      = self.trade.direction  if self.trade else None,
-                entry          = self.trade.entry      if self.trade else None,
-                current_sl     = self.trade.current_sl if self.trade else None,
-                peak           = self.trade.peak       if self.trade else None,
-                unrealised_pnl = unrealised,
-                bars_held      = self.trade.bars_held  if self.trade else 0,
-                trailing       = int(self.trade.trailing) if self.trade else 0,
+                status           = self.state,
+                bid              = bid,
+                ask              = ask,
+                buy_stop         = self.buy_stop  if self.state == "PENDING" else None,
+                sell_stop        = self.sell_stop if self.state == "PENDING" else None,
+                direction        = self.trade.direction  if self.trade else None,
+                entry            = self.trade.entry      if self.trade else None,
+                current_sl       = self.trade.current_sl if self.trade else None,
+                peak             = self.trade.peak       if self.trade else None,
+                unrealised_pnl   = unrealised,
+                bars_held        = self.trade.bars_held  if self.trade else 0,
+                trailing         = int(self.trade.trailing) if self.trade else 0,
+                loss_streak      = self.loss_streak,
+                bars_since_close = self.bars_since_close,
             )
 
             # ── periodic tasks ───────────────────────────────────────────
@@ -216,15 +218,16 @@ class OcoEngine:
             return
 
         # Dynamic cooldown — win=5bars / loss=15bars / streak>=3 -> 30bars
-        if self.loss_streak >= 3:
-            cooldown = 30
-        elif self.loss_streak > 0:
-            cooldown = 15
-        else:
-            cooldown = 5
-        if self.bars_since_close < cooldown:
-            log.debug("cooldown %d/%d bars (streak=%d)", self.bars_since_close, cooldown, self.loss_streak)
-            return
+        if cfg.cooldown_enabled:
+            if self.loss_streak >= 3:
+                cooldown = 30
+            elif self.loss_streak > 0:
+                cooldown = 15
+            else:
+                cooldown = 5
+            if self.bars_since_close < cooldown:
+                log.debug("cooldown %d/%d bars (streak=%d)", self.bars_since_close, cooldown, self.loss_streak)
+                return
 
         # Weekday filter — skip Saturday
         from datetime import datetime, timezone

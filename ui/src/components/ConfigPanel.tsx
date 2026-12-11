@@ -12,6 +12,7 @@ interface Config {
   pending_expiry_bars: number;
   max_daily_loss_usd: number;
   emergency_multiplier: number;
+  cooldown_enabled: boolean;
 }
 
 interface Props {
@@ -31,7 +32,7 @@ function Field({
   label: string;
   field: keyof Config;
   value: number;
-  onChange: (f: keyof Config, v: number) => void;
+  onChange: (f: keyof Config, v: number | boolean) => void;
   disabled: boolean;
   step?: string;
 }) {
@@ -65,7 +66,7 @@ export function ConfigPanel({ status }: Props) {
       .catch(() => {});
   }, []);
 
-  function handleChange(field: keyof Config, v: number) {
+  function handleChange(field: keyof Config, v: number | boolean) {
     setCfg((prev) => (prev ? { ...prev, [field]: v } : prev));
     setDirty((d) => ({ ...d, [field]: v }));
   }
@@ -202,6 +203,39 @@ export function ConfigPanel({ status }: Props) {
           4× = recommended (40 pip) &nbsp;·&nbsp;
           10× = effectively disabled
         </p>
+      </div>
+
+      {/* Cooldown toggle */}
+      <div className="rounded-lg border border-zinc-700 bg-zinc-800/50 p-3 space-y-1.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <span className="text-xs font-semibold text-zinc-300 uppercase tracking-widest">
+              Dynamic Cooldown
+            </span>
+            <p className="text-[10px] text-zinc-500 mt-0.5">
+              win=5 bars · loss=15 bars · streak≥3 → 30 bars
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={cfg.cooldown_enabled}
+            disabled={isActive}
+            onClick={() => handleChange("cooldown_enabled", !cfg.cooldown_enabled)}
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors
+              disabled:opacity-40 disabled:cursor-not-allowed
+              ${cfg.cooldown_enabled ? "bg-blue-600" : "bg-zinc-600"}`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform
+                ${cfg.cooldown_enabled ? "translate-x-6" : "translate-x-1"}`}
+            />
+          </button>
+        </div>
+        {!cfg.cooldown_enabled && (
+          <p className="text-[10px] text-yellow-500 leading-snug">
+            Warning: cooldown disabled — bot will arm every bar regardless of streak
+          </p>
+        )}
       </div>
 
       <div className="flex items-center gap-3">

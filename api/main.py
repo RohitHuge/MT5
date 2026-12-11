@@ -272,10 +272,14 @@ def api_shadow_summary():
             "today_losses":  n - wins,
             "today_wr":      round(wins / n * 100, 1) if n > 0 else 0.0,
             "today_net_rs":  round(d.get("net_rs") or 0.0, 2),
-            "current_state": s.get("state", "UNKNOWN"),
-            "direction":     s.get("direction"),
-            "entry":         s.get("entry"),
-            "current_sl":    s.get("current_sl"),
+            "current_state":    s.get("state", "UNKNOWN"),
+            "direction":        s.get("direction"),
+            "entry":            s.get("entry"),
+            "current_sl":       s.get("current_sl"),
+            "bsc":              s.get("bsc", 0),
+            "streak":           s.get("streak", 0),
+            "cooldown_needed":  s.get("cooldown_needed", 5),
+            "in_session":       s.get("in_session", False),
         })
     return result
 

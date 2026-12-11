@@ -13,6 +13,8 @@ export interface LiveState {
   unrealised_pnl: number | null;
   bars_held: number;
   trailing: boolean;
+  loss_streak: number;
+  bars_since_close: number;
   updated_at: string;
 }
 

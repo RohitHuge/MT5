@@ -298,15 +298,18 @@ class ShadowTracker:
             pass
 
     def current_states(self) -> list[dict]:
+        now_utc = datetime.now(timezone.utc)
         return [
             {
-                "strategy":   s.name,
-                "state":      s.state,
-                "streak":     s.streak,
-                "bsc":        s.bsc,
-                "entry":      s.active.entry if s.active else None,
-                "current_sl": s.active.sl    if s.active else None,
-                "direction":  ("BUY" if s.active.direction == 1 else "SELL") if s.active else None,
+                "strategy":        s.name,
+                "state":           s.state,
+                "streak":          s.streak,
+                "bsc":             s.bsc,
+                "cooldown_needed": s.cd_fn(s.streak),
+                "in_session":      s.session_fn(now_utc),
+                "entry":           s.active.entry if s.active else None,
+                "current_sl":      s.active.sl    if s.active else None,
+                "direction":       ("BUY" if s.active.direction == 1 else "SELL") if s.active else None,
             }
             for s in self.strategies
         ]

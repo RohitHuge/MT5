@@ -18,9 +18,11 @@ class StateData(BaseModel):
     current_sl:     Optional[float] = None
     peak:           Optional[float] = None
     unrealised_pnl: Optional[float] = None
-    bars_held:      int             = 0
-    trailing:       bool            = False
-    updated_at:     str             = ""
+    bars_held:        int             = 0
+    trailing:         bool            = False
+    loss_streak:      int             = 0
+    bars_since_close: int             = 0
+    updated_at:       str             = ""
 
 
 # ── trades ───────────────────────────────────────────────────────────────────
@@ -74,6 +76,7 @@ class ConfigData(BaseModel):
     pending_expiry_bars:   int
     max_daily_loss_usd:    float
     emergency_multiplier:  float = 4.0
+    cooldown_enabled:      bool  = True
     updated_at:            str
 
 
@@ -90,6 +93,7 @@ class ConfigPatch(BaseModel):
     pending_expiry_bars:   Optional[int]   = None
     max_daily_loss_usd:    Optional[float] = None
     emergency_multiplier:  Optional[float] = None
+    cooldown_enabled:      Optional[bool]  = None
 
 
 # ── control ───────────────────────────────────────────────────────────────────

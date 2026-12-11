@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
 
 interface ShadowStrategy {
-  strategy:      string;
-  today_trades:  number;
-  today_wins:    number;
-  today_losses:  number;
-  today_wr:      number;
-  today_net_rs:  number;
-  current_state: string;
-  direction:     string | null;
-  entry:         number | null;
-  current_sl:    number | null;
+  strategy:        string;
+  today_trades:    number;
+  today_wins:      number;
+  today_losses:    number;
+  today_wr:        number;
+  today_net_rs:    number;
+  current_state:   string;
+  direction:       string | null;
+  entry:           number | null;
+  current_sl:      number | null;
+  bsc:             number;
+  streak:          number;
+  cooldown_needed: number;
+  in_session:      boolean;
 }
 
 const LABELS: Record<string, string> = {
@@ -87,6 +91,25 @@ export function ShadowPanel() {
             >
               {s.current_state}
               {s.direction ? ` · ${s.direction}` : ""}
+            </div>
+
+            {/* Next-check timing */}
+            <div className="mt-1.5 border-t border-zinc-800 pt-1.5 text-[10px] leading-snug space-y-0.5">
+              {s.current_state === "ACTIVE" ? (
+                <span className="text-zinc-500">In trade</span>
+              ) : s.bsc >= s.cooldown_needed ? (
+                <span className="text-green-500">
+                  {s.in_session ? "Ready — next bar" : "Ready (off-session)"}
+                </span>
+              ) : (
+                <span className="text-yellow-600">
+                  CD {s.bsc}/{s.cooldown_needed}
+                  {s.streak > 0 ? ` · streak ${s.streak}` : ""}
+                </span>
+              )}
+              {!s.in_session && s.current_state !== "ACTIVE" && (
+                <div className="text-zinc-600">off-session</div>
+              )}
             </div>
           </div>
         ))}
