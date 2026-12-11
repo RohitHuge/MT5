@@ -131,7 +131,7 @@ def get_config(conn: sqlite3.Connection) -> ConfigData | None:
         max_holding_bars      = d["max_holding_bars"],
         pending_expiry_bars   = d["pending_expiry_bars"],
         max_daily_loss_usd    = d["max_daily_loss_usd"],
-        emergency_multiplier  = float(d.get("emergency_multiplier") or 4.0),
+        emergency_multiplier  = float(d.get("emergency_multiplier", 4.0)),
         cooldown_enabled      = bool(int(d.get("cooldown_enabled", 1))),
         updated_at            = d["updated_at"],
     )
