@@ -414,6 +414,8 @@ class OcoEngine:
         tr = self.trade
         if tr is None:
             return
+        if cfg.emergency_multiplier <= 0:
+            return  # 0 = fully disabled
         threshold = abs(tr.entry - tr.initial_sl) * cfg.emergency_multiplier
         emergency_hit = (
             (tr.direction == "BUY"  and bid <= tr.entry - threshold) or

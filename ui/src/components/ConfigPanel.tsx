@@ -176,32 +176,38 @@ export function ConfigPanel({ status }: Props) {
             Emergency Guard
           </span>
           <span className="text-xs text-orange-300/70">
-            fires at&nbsp;
-            <span className="font-mono font-bold text-orange-300">
-              {(cfg.initial_sl_pips * cfg.emergency_multiplier).toFixed(0)} pips
-            </span>
-            &nbsp;intra-bar
+            {cfg.emergency_multiplier === 0 ? (
+              <span className="font-mono font-bold text-zinc-500">DISABLED</span>
+            ) : (
+              <>
+                fires at&nbsp;
+                <span className="font-mono font-bold text-orange-300">
+                  {(cfg.initial_sl_pips * cfg.emergency_multiplier).toFixed(0)} pips
+                </span>
+                &nbsp;intra-bar
+              </>
+            )}
           </span>
         </div>
         <div className="flex items-center gap-3">
           <input
             type="range"
-            min="2"
-            max="10"
+            min="0"
+            max="20"
             step="0.5"
             value={cfg.emergency_multiplier}
             disabled={isActive}
             onChange={(e) => handleChange("emergency_multiplier", parseFloat(e.target.value))}
             className="flex-1 accent-orange-500 disabled:opacity-40"
           />
-          <span className="text-sm font-mono font-bold text-orange-300 w-8 text-right">
-            {cfg.emergency_multiplier}×
+          <span className={`text-sm font-mono font-bold w-8 text-right ${cfg.emergency_multiplier === 0 ? "text-zinc-500" : "text-orange-300"}`}>
+            {cfg.emergency_multiplier === 0 ? "OFF" : `${cfg.emergency_multiplier}×`}
           </span>
         </div>
         <p className="text-[10px] text-zinc-500 leading-snug">
-          2× = original (20 pip, fires constantly on BTC) &nbsp;·&nbsp;
-          4× = recommended (40 pip) &nbsp;·&nbsp;
-          10× = effectively disabled
+          0× = fully disabled (bar-close SL only, matches backtest) &nbsp;·&nbsp;
+          4× = recommended (40 pip guard) &nbsp;·&nbsp;
+          10–20× = flash-crash only
         </p>
       </div>
 
