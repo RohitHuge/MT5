@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BalanceChart } from "./components/BalanceChart";
 import { ConfigPanel } from "./components/ConfigPanel";
 import { EquityCurve } from "./components/EquityCurve";
@@ -11,6 +11,21 @@ import { useLiveFeed } from "./hooks/useLiveFeed";
 export default function App() {
   const { state, trades, summary, balanceHistory, isConnected, dispatch } = useLiveFeed();
   const [resetting, setResetting] = useState(false);
+  const [cooldownEnabled, setCooldownEnabled] = useState(true);
+
+  useEffect(() => {
+    fetch("/api/config")
+      .then((r) => r.json())
+      .then((d) => setCooldownEnabled(d.cooldown_enabled ?? true))
+      .catch(() => {});
+    const id = setInterval(() => {
+      fetch("/api/config")
+        .then((r) => r.json())
+        .then((d) => setCooldownEnabled(d.cooldown_enabled ?? true))
+        .catch(() => {});
+    }, 15_000);
+    return () => clearInterval(id);
+  }, []);
 
   async function handleReset() {
     setResetting(true);
@@ -36,7 +51,7 @@ export default function App() {
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="md:col-span-1">
-          <LivePanel state={state} />
+          <LivePanel state={state} cooldownEnabled={cooldownEnabled} />
         </div>
         <div className="md:col-span-2">
           <ConfigPanel status={state?.status ?? "STOPPED"} />

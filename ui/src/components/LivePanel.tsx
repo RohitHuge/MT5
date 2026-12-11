@@ -32,7 +32,7 @@ function useBarCountdown(): number {
   return secsLeft;
 }
 
-export function LivePanel({ state }: { state: LiveState | null }) {
+export function LivePanel({ state, cooldownEnabled = true }: { state: LiveState | null; cooldownEnabled?: boolean }) {
   const status = state?.status ?? "STOPPED";
   const badge = STATUS_STYLES[status] ?? "bg-zinc-700 text-zinc-300";
   const spread =
@@ -46,8 +46,10 @@ export function LivePanel({ state }: { state: LiveState | null }) {
   const bsc    = state?.bars_since_close ?? 0;
   const streak = state?.loss_streak ?? 0;
   const cdNeeded = streak >= 3 ? 30 : streak > 0 ? 15 : 5;
-  const cdReady  = status === "ACTIVE" || bsc >= cdNeeded;
-  const cdLabel  = cdReady
+  const cdReady  = !cooldownEnabled || status === "ACTIVE" || bsc >= cdNeeded;
+  const cdLabel  = !cooldownEnabled
+    ? "Ready (cooldown off)"
+    : cdReady
     ? "Ready"
     : `Cooldown ${bsc}/${cdNeeded} bars`;
 
@@ -66,7 +68,7 @@ export function LivePanel({ state }: { state: LiveState | null }) {
         </div>
         <div className={cdReady ? "text-green-400 font-semibold" : "text-yellow-400"}>
           {cdLabel}
-          {!cdReady && streak > 0 && (
+          {cooldownEnabled && !cdReady && streak > 0 && (
             <span className="ml-1 text-zinc-500">(streak {streak})</span>
           )}
         </div>
