@@ -402,15 +402,16 @@ class OcoEngine:
 
         return False
 
-    # ── emergency tick check (flash crash only, 2× initial SL) ───────────────────
+    # ── emergency tick check (flash crash guard, configurable multiplier) ────────
 
     async def _emergency_check(self, bid, ask, conn, client, cfg) -> None:
-        """Fires on every tick but only acts if price moves 2× initial SL from entry.
-        Guards against flash crashes and exchange outages between candle closes."""
+        """Fires on every tick but only acts when price moves cfg.emergency_multiplier×
+        initial SL distance from entry.  Increase the multiplier (via /api/config) to
+        widen the guard and let normal BTC volatility pass through to bar-close SL."""
         tr = self.trade
         if tr is None:
             return
-        threshold = abs(tr.entry - tr.initial_sl) * 2.0
+        threshold = abs(tr.entry - tr.initial_sl) * cfg.emergency_multiplier
         emergency_hit = (
             (tr.direction == "BUY"  and bid <= tr.entry - threshold) or
             (tr.direction == "SELL" and ask >= tr.entry + threshold)
@@ -419,7 +420,10 @@ class OcoEngine:
             return
 
         exit_price = bid if tr.direction == "BUY" else ask
-        log.warning("EMERGENCY SL at %.2f (2x initial distance %.2f)", exit_price, threshold)
+        log.warning(
+            "EMERGENCY SL at %.2f (%.1fx initial distance = %.2f pips)",
+            exit_price, cfg.emergency_multiplier, threshold / 0.5,
+        )
 
         if not self.dry_run:
             try:

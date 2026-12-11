@@ -11,6 +11,7 @@ interface Config {
   max_holding_bars: number;
   pending_expiry_bars: number;
   max_daily_loss_usd: number;
+  emergency_multiplier: number;
 }
 
 interface Props {
@@ -89,7 +90,7 @@ export function ConfigPanel({ status }: Props) {
     }
   }
 
-  async function control(action: "start" | "stop" | "flatten") {
+  async function control(action: "start" | "stop" | "flatten" | "force_arm") {
     await fetch("/api/control", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -140,6 +141,15 @@ export function ConfigPanel({ status }: Props) {
         >
           Flatten
         </button>
+        <button
+          onClick={() => control("force_arm")}
+          disabled={status === "ACTIVE"}
+          title="Reset cooldown streak — arms at next bar close"
+          className="flex-1 py-1.5 text-sm font-semibold rounded bg-yellow-800 text-yellow-200
+                     hover:bg-yellow-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+        >
+          Force Arm
+        </button>
       </div>
 
       <hr className="border-zinc-800" />
@@ -156,6 +166,42 @@ export function ConfigPanel({ status }: Props) {
         <Field label="Max holding bars" field="max_holding_bars" value={cfg.max_holding_bars} onChange={handleChange} disabled={isActive} />
         <Field label="Pending expiry bars" field="pending_expiry_bars" value={cfg.pending_expiry_bars} onChange={handleChange} disabled={isActive} />
         <Field label="Max daily loss ($)" field="max_daily_loss_usd" value={cfg.max_daily_loss_usd} onChange={handleChange} disabled={isActive} step="0.01" />
+      </div>
+
+      {/* Emergency Guard — highlighted section */}
+      <div className="rounded-lg border border-orange-800/60 bg-orange-950/30 p-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-orange-400 uppercase tracking-widest">
+            Emergency Guard
+          </span>
+          <span className="text-xs text-orange-300/70">
+            fires at&nbsp;
+            <span className="font-mono font-bold text-orange-300">
+              {(cfg.initial_sl_pips * cfg.emergency_multiplier).toFixed(0)} pips
+            </span>
+            &nbsp;intra-bar
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          <input
+            type="range"
+            min="2"
+            max="10"
+            step="0.5"
+            value={cfg.emergency_multiplier}
+            disabled={isActive}
+            onChange={(e) => handleChange("emergency_multiplier", parseFloat(e.target.value))}
+            className="flex-1 accent-orange-500 disabled:opacity-40"
+          />
+          <span className="text-sm font-mono font-bold text-orange-300 w-8 text-right">
+            {cfg.emergency_multiplier}×
+          </span>
+        </div>
+        <p className="text-[10px] text-zinc-500 leading-snug">
+          2× = original (20 pip, fires constantly on BTC) &nbsp;·&nbsp;
+          4× = recommended (40 pip) &nbsp;·&nbsp;
+          10× = effectively disabled
+        </p>
       </div>
 
       <div className="flex items-center gap-3">

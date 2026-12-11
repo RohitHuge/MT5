@@ -57,6 +57,7 @@ class TradingConfig:
     max_daily_loss_usd:     float = 2.0
     bar_resolution_secs:    int   = 300    # 5-minute bars
     cooldown_bars:          int   = 10     # bars to wait between trades
+    emergency_multiplier:   float = 4.0   # emergency guard = initial_sl_dist × this
 
     # Convenience: convert pips to price units
     @property
@@ -117,4 +118,5 @@ def load_trading_config(row: dict) -> TradingConfig:
         max_daily_loss_usd    = float(row.get("max_daily_loss_usd",    2.0)),
         bar_resolution_secs   = int(row.get("bar_resolution_secs",    300)),
         cooldown_bars         = int(row.get("cooldown_bars",          10)),
+        emergency_multiplier  = float(row.get("emergency_multiplier", 4.0)),
     )

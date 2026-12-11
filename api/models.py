@@ -73,6 +73,7 @@ class ConfigData(BaseModel):
     max_holding_bars:      int
     pending_expiry_bars:   int
     max_daily_loss_usd:    float
+    emergency_multiplier:  float = 4.0
     updated_at:            str
 
 
@@ -88,6 +89,7 @@ class ConfigPatch(BaseModel):
     max_holding_bars:      Optional[int]   = None
     pending_expiry_bars:   Optional[int]   = None
     max_daily_loss_usd:    Optional[float] = None
+    emergency_multiplier:  Optional[float] = None
 
 
 # ── control ───────────────────────────────────────────────────────────────────
