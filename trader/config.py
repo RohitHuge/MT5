@@ -36,6 +36,7 @@ class EnvConfig:
     db_path:    str
     dry_run:    bool
     auto_start: bool
+    product_id: int   # 0 = auto-resolve via API; set DELTA_PRODUCT_ID to skip the REST call
 
     @property
     def is_testnet(self) -> bool:
@@ -101,6 +102,7 @@ def load_env_config() -> EnvConfig:
         db_path    = os.getenv("DB_PATH", "/data/oco.db").strip(),
         dry_run    = os.getenv("DRY_RUN",    "false").strip().lower() in ("1", "true", "yes"),
         auto_start = os.getenv("AUTO_START", "false").strip().lower() in ("1", "true", "yes"),
+        product_id = int(os.getenv("DELTA_PRODUCT_ID", "0").strip() or "0"),
     )
 
 

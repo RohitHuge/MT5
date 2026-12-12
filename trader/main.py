@@ -62,18 +62,20 @@ async def main() -> None:
         log.info("clock offset vs Delta: %+.2fs", offset)
 
     # ── Resolve product_id ────────────────────────────────────────────────
-    product_id = 0
+    product_id = env.product_id  # may be pre-set via DELTA_PRODUCT_ID env var
     if not env.dry_run:
-        try:
-            prod = client.product(env.symbol)
-            if isinstance(prod, dict) and prod.get("id"):
-                product_id = int(prod["id"])
-            log.info("product_id=%d  symbol=%s", product_id, env.symbol)
-        except DeltaError as exc:
-            log.error("could not resolve product_id: %s", exc)
-            sys.exit(1)
+        if product_id:
+            log.info("product_id=%d  symbol=%s  (from DELTA_PRODUCT_ID env var)", product_id, env.symbol)
+        else:
+            try:
+                prod = client.product(env.symbol)
+                if isinstance(prod, dict) and prod.get("id"):
+                    product_id = int(prod["id"])
+                log.info("product_id=%d  symbol=%s", product_id, env.symbol)
+            except DeltaError as exc:
+                log.error("could not resolve product_id: %s — set DELTA_PRODUCT_ID=84 to skip this lookup", exc)
+                sys.exit(1)
     else:
-        product_id = 0   # unused in dry-run
         log.info("[DRY] skipping product_id lookup")
 
     # ── Load trading config from DB ───────────────────────────────────────
