@@ -133,6 +133,7 @@ def get_config(conn: sqlite3.Connection) -> ConfigData | None:
         max_daily_loss_usd    = d["max_daily_loss_usd"],
         emergency_multiplier  = float(d.get("emergency_multiplier", 4.0)),
         cooldown_enabled      = bool(int(d.get("cooldown_enabled", 1))),
+        active_strategy       = str(d.get("active_strategy", "V22-shad")),
         updated_at            = d["updated_at"],
     )
 

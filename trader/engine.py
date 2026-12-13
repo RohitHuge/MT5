@@ -213,34 +213,7 @@ class OcoEngine:
     # ── arm OCO ──────────────────────────────────────────────────────────────
 
     async def _arm_oco(self, conn, cfg, bid, ask) -> None:
-        # Need enough bar history for Donchian midpoint
-        if len(self._bar_history) < 2:
-            return
-
-        # Dynamic cooldown — win=5bars / loss=15bars / streak>=3 -> 30bars
-        if cfg.cooldown_enabled:
-            if self.loss_streak >= 3:
-                cooldown = 30
-            elif self.loss_streak > 0:
-                cooldown = 15
-            else:
-                cooldown = 5
-            if self.bars_since_close < cooldown:
-                log.debug("cooldown %d/%d bars (streak=%d)", self.bars_since_close, cooldown, self.loss_streak)
-                return
-
-        # Weekday filter — skip Saturday
-        from datetime import datetime, timezone
-        now_utc = datetime.now(timezone.utc)
-        if now_utc.weekday() == 5:  # Saturday
-            log.debug("weekday filter: skipping arm on Saturday")
-            return
-
-        # NY session filter — 13:00–21:00 UTC (6:30 PM – 2:30 AM IST)
-        if not (13 <= now_utc.hour < 21):
-            log.debug("session filter: outside NY window (UTC %02d:xx)", now_utc.hour)
-            return
-
+        # Daily loss limit — real money check, shadow doesn't track this
         daily_pnl = daily_realised_pnl(conn)
         if daily_pnl <= -cfg.max_daily_loss_usd:
             log.warning("daily loss limit reached ($%.4f) — stopping", daily_pnl)
@@ -250,19 +223,22 @@ class OcoEngine:
                 self._stop_evt.set()
             return
 
-        high = max(h for h, _ in self._bar_history)
-        low  = min(l for _, l in self._bar_history)
-        mid  = (high + low) / 2.0
+        # Consume signal from the user-selected shadow strategy.
+        # Session filter, cooldown, Donchian levels all live in the shadow —
+        # the executor is a pure signal consumer.
+        signal = self.shadow.get_signal(cfg.active_strategy)
+        if signal is None:
+            return
 
-        self.buy_stop  = round(mid + cfg.distance, 2)
-        self.sell_stop = round(mid - cfg.distance, 2)
+        self.buy_stop  = signal.buy_stop
+        self.sell_stop = signal.sell_stop
         self.level_bar = self.bar_minute
         self.cycles   += 1
         self.state     = "PENDING"
 
         log.info(
-            "ARM #%d  ref=%.2f  BUY>%.2f  SELL<%.2f",
-            self.cycles, mid, self.buy_stop, self.sell_stop,
+            "ARM #%d  strategy=%s  BUY>%.2f  SELL<%.2f",
+            self.cycles, signal.strategy, self.buy_stop, self.sell_stop,
         )
 
     # ── breach check ─────────────────────────────────────────────────────────

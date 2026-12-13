@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS config (
     cooldown_bars          INTEGER NOT NULL DEFAULT 10,
     emergency_multiplier   REAL    NOT NULL DEFAULT 4.0,
     cooldown_enabled       INTEGER NOT NULL DEFAULT 1,
+    active_strategy        TEXT    NOT NULL DEFAULT 'V22-shad',
     updated_at             TEXT    NOT NULL
 );
 
@@ -131,6 +132,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("cooldown_bars",         "INTEGER NOT NULL DEFAULT 10"),
         ("emergency_multiplier",  "REAL    NOT NULL DEFAULT 4.0"),
         ("cooldown_enabled",      "INTEGER NOT NULL DEFAULT 1"),
+        ("active_strategy",       "TEXT    NOT NULL DEFAULT 'V22-shad'"),
     ]:
         try:
             conn.execute(f"ALTER TABLE config ADD COLUMN {col} {definition}")
@@ -153,13 +155,13 @@ def init_db(conn: sqlite3.Connection) -> None:
             trail_activation_pips, trail_distance_pips, trail_step_pips,
             midpoint_bars, max_holding_bars, pending_expiry_bars,
             max_daily_loss_usd, bar_resolution_secs, cooldown_bars,
-            emergency_multiplier, cooldown_enabled, updated_at
+            emergency_multiplier, cooldown_enabled, active_strategy, updated_at
         ) VALUES (
             1, 1, 10.0, 20.0,
             12.0, 8.0, 4.0,
             20, 48, 2,
             2.0, 300, 10,
-            4.0, 1, datetime('now')
+            4.0, 1, 'V22-shad', datetime('now')
         )
     """)
     conn.execute("""

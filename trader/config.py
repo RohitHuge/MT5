@@ -60,6 +60,7 @@ class TradingConfig:
     cooldown_bars:          int   = 10     # bars to wait between trades
     emergency_multiplier:   float = 4.0   # emergency guard = initial_sl_dist × this
     cooldown_enabled:       bool  = True  # if False, skip the dynamic cooldown check
+    active_strategy:        str   = "V22-shad"  # shadow strategy the live engine follows
 
     # Convenience: convert pips to price units
     @property
@@ -123,4 +124,5 @@ def load_trading_config(row: dict) -> TradingConfig:
         cooldown_bars         = int(row.get("cooldown_bars",          10)),
         emergency_multiplier  = float(row.get("emergency_multiplier", 4.0)),
         cooldown_enabled      = bool(int(row.get("cooldown_enabled", 1))),
+        active_strategy       = str(row.get("active_strategy", "V22-shad")),
     )

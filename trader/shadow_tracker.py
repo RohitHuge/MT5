@@ -15,6 +15,15 @@ from typing import Callable, Optional
 
 from db import insert_shadow_trade
 
+# ── signal contract ───────────────────────────────────────────────────────────
+
+@dataclass
+class StrategySignal:
+    strategy:  str
+    buy_stop:  float
+    sell_stop: float
+
+
 # ── constants (copied from config.py — no import to avoid circular deps) ──────
 
 PIP            = 0.50
@@ -106,6 +115,7 @@ class ShadowStrategy:
         self.sell_stop: float                  = 0.0
         self.level_bar_dt: Optional[datetime]  = None
         self.bar_history: deque                = deque(maxlen=DONCHIAN + 3)
+        self._last_signal: Optional[StrategySignal] = None  # consumed by get_signal()
 
     # ── public entry point ────────────────────────────────────────────────────
 
@@ -239,6 +249,11 @@ class ShadowStrategy:
         self.buy_stop  = buy_s
         self.sell_stop = sell_s
         self.level_bar_dt = dt
+        self._last_signal = StrategySignal(
+            strategy  = self.name,
+            buy_stop  = buy_s,
+            sell_stop = sell_s,
+        )
 
         # Same-bar fill check
         if bar_h >= buy_s:
@@ -296,6 +311,19 @@ class ShadowTracker:
                 json.dump(self.current_states(), f)
         except Exception:
             pass
+
+    def get_signal(self, strategy_name: str) -> "StrategySignal | None":
+        """Return and clear the pending signal for strategy_name, or None.
+
+        Called by the live engine immediately after on_bar_close().  One-shot:
+        the signal is cleared after reading so it can only trigger one trade.
+        """
+        for s in self.strategies:
+            if s.name == strategy_name:
+                sig = s._last_signal
+                s._last_signal = None
+                return sig
+        return None
 
     def current_states(self) -> list[dict]:
         now_utc = datetime.now(timezone.utc)

@@ -77,6 +77,7 @@ class ConfigData(BaseModel):
     max_daily_loss_usd:    float
     emergency_multiplier:  float = 4.0
     cooldown_enabled:      bool  = True
+    active_strategy:       str   = "V22-shad"
     updated_at:            str
 
 
@@ -94,6 +95,7 @@ class ConfigPatch(BaseModel):
     max_daily_loss_usd:    Optional[float] = None
     emergency_multiplier:  Optional[float] = None
     cooldown_enabled:      Optional[bool]  = None
+    active_strategy:       Optional[str]   = None
 
 
 # ── control ───────────────────────────────────────────────────────────────────

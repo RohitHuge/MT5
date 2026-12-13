@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 
+const STRATEGIES = ["N03", "V12", "V22-shad", "N11", "N12"] as const;
+type StrategyName = typeof STRATEGIES[number];
+
 interface Config {
   contracts: number;
   distance_pips: number;
@@ -13,6 +16,7 @@ interface Config {
   max_daily_loss_usd: number;
   emergency_multiplier: number;
   cooldown_enabled: boolean;
+  active_strategy: StrategyName;
 }
 
 interface Props {
@@ -209,6 +213,35 @@ export function ConfigPanel({ status }: Props) {
           4× = recommended (40 pip guard) &nbsp;·&nbsp;
           10–20× = flash-crash only
         </p>
+      </div>
+
+      {/* Active Strategy selector */}
+      <div className="rounded-lg border border-blue-800/60 bg-blue-950/30 p-3 space-y-2">
+        <div>
+          <span className="text-xs font-semibold text-blue-400 uppercase tracking-widest">
+            Active Strategy
+          </span>
+          <p className="text-[10px] text-zinc-500 mt-0.5">
+            Live engine follows this strategy's signals only. All 5 shadows keep running.
+          </p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          {STRATEGIES.map((s) => (
+            <button
+              key={s}
+              disabled={isActive}
+              onClick={() => handleChange("active_strategy", s)}
+              className={`px-3 py-1 text-xs font-mono font-semibold rounded transition-colors
+                disabled:opacity-40 disabled:cursor-not-allowed
+                ${cfg.active_strategy === s
+                  ? "bg-blue-700 text-blue-100 ring-1 ring-blue-400"
+                  : "bg-zinc-700 text-zinc-300 hover:bg-zinc-600"
+                }`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Cooldown toggle */}
