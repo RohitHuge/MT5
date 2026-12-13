@@ -36,7 +36,7 @@ function Field({
   label: string;
   field: keyof Config;
   value: number;
-  onChange: (f: keyof Config, v: number | boolean) => void;
+  onChange: (f: keyof Config, v: number | boolean | string) => void;
   disabled: boolean;
   step?: string;
 }) {
@@ -70,7 +70,7 @@ export function ConfigPanel({ status }: Props) {
       .catch(() => {});
   }, []);
 
-  function handleChange(field: keyof Config, v: number | boolean) {
+  function handleChange(field: keyof Config, v: number | boolean | string) {
     setCfg((prev) => (prev ? { ...prev, [field]: v } : prev));
     setDirty((d) => ({ ...d, [field]: v }));
   }
