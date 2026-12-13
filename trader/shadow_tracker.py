@@ -127,6 +127,10 @@ class ShadowStrategy:
         dt:        datetime,
     ) -> Optional[dict]:
         """Process one completed bar. Returns closed trade dict or None."""
+        # Clear any signal from the previous bar — signals are single-bar valid.
+        # If the live engine was ACTIVE last bar and missed it, the stale Donchian
+        # levels would cause a wrong entry on the next arm attempt.
+        self._last_signal = None
         result = None
 
         if self.state == "ACTIVE" and self.active:
