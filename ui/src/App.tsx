@@ -4,6 +4,7 @@ import { ConfigPanel } from "./components/ConfigPanel";
 import { EquityCurve } from "./components/EquityCurve";
 import { LivePanel } from "./components/LivePanel";
 import { ShadowPanel } from "./components/ShadowPanel";
+import { SidebarControls } from "./components/SidebarControls";
 import { SummaryBar } from "./components/SummaryBar";
 import { TradeLog } from "./components/TradeLog";
 import { useLiveFeed } from "./hooks/useLiveFeed";
@@ -50,8 +51,9 @@ export default function App() {
       <SummaryBar summary={summary} isConnected={isConnected} />
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="md:col-span-1">
+        <div className="md:col-span-1 flex flex-col gap-4">
           <LivePanel state={state} cooldownEnabled={cooldownEnabled} />
+          <SidebarControls status={state?.status ?? "STOPPED"} />
         </div>
         <div className="md:col-span-2">
           <ConfigPanel status={state?.status ?? "STOPPED"} />

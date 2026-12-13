@@ -1,8 +1,5 @@
 import { useEffect, useState } from "react";
 
-const STRATEGIES = ["N03", "V12", "V22-shad", "N11", "N12"] as const;
-type StrategyName = typeof STRATEGIES[number];
-
 interface Config {
   contracts: number;
   distance_pips: number;
@@ -16,7 +13,7 @@ interface Config {
   max_daily_loss_usd: number;
   emergency_multiplier: number;
   cooldown_enabled: boolean;
-  active_strategy: StrategyName;
+  active_strategy: string;
 }
 
 interface Props {
@@ -171,110 +168,6 @@ export function ConfigPanel({ status }: Props) {
         <Field label="Max holding bars" field="max_holding_bars" value={cfg.max_holding_bars} onChange={handleChange} disabled={isActive} />
         <Field label="Pending expiry bars" field="pending_expiry_bars" value={cfg.pending_expiry_bars} onChange={handleChange} disabled={isActive} />
         <Field label="Max daily loss ($)" field="max_daily_loss_usd" value={cfg.max_daily_loss_usd} onChange={handleChange} disabled={isActive} step="0.01" />
-      </div>
-
-      {/* Emergency Guard — highlighted section */}
-      <div className="rounded-lg border border-orange-800/60 bg-orange-950/30 p-3 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-orange-400 uppercase tracking-widest">
-            Emergency Guard
-          </span>
-          <span className="text-xs text-orange-300/70">
-            {cfg.emergency_multiplier === 0 ? (
-              <span className="font-mono font-bold text-zinc-500">DISABLED</span>
-            ) : (
-              <>
-                fires at&nbsp;
-                <span className="font-mono font-bold text-orange-300">
-                  {(cfg.initial_sl_pips * cfg.emergency_multiplier).toFixed(0)} pips
-                </span>
-                &nbsp;intra-bar
-              </>
-            )}
-          </span>
-        </div>
-        <div className="flex items-center gap-3">
-          <input
-            type="range"
-            min="0"
-            max="20"
-            step="0.5"
-            value={cfg.emergency_multiplier}
-            disabled={isActive}
-            onChange={(e) => handleChange("emergency_multiplier", parseFloat(e.target.value))}
-            className="flex-1 accent-orange-500 disabled:opacity-40"
-          />
-          <span className={`text-sm font-mono font-bold w-8 text-right ${cfg.emergency_multiplier === 0 ? "text-zinc-500" : "text-orange-300"}`}>
-            {cfg.emergency_multiplier === 0 ? "OFF" : `${cfg.emergency_multiplier}×`}
-          </span>
-        </div>
-        <p className="text-[10px] text-zinc-500 leading-snug">
-          0× = fully disabled (bar-close SL only, matches backtest) &nbsp;·&nbsp;
-          4× = recommended (40 pip guard) &nbsp;·&nbsp;
-          10–20× = flash-crash only
-        </p>
-      </div>
-
-      {/* Active Strategy selector */}
-      <div className="rounded-lg border border-blue-800/60 bg-blue-950/30 p-3 space-y-2">
-        <div>
-          <span className="text-xs font-semibold text-blue-400 uppercase tracking-widest">
-            Active Strategy
-          </span>
-          <p className="text-[10px] text-zinc-500 mt-0.5">
-            Live engine follows this strategy's signals only. All 5 shadows keep running.
-          </p>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          {STRATEGIES.map((s) => (
-            <button
-              key={s}
-              disabled={isActive}
-              onClick={() => handleChange("active_strategy", s)}
-              className={`px-3 py-1 text-xs font-mono font-semibold rounded transition-colors
-                disabled:opacity-40 disabled:cursor-not-allowed
-                ${cfg.active_strategy === s
-                  ? "bg-blue-700 text-blue-100 ring-1 ring-blue-400"
-                  : "bg-zinc-700 text-zinc-300 hover:bg-zinc-600"
-                }`}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Cooldown toggle */}
-      <div className="rounded-lg border border-zinc-700 bg-zinc-800/50 p-3 space-y-1.5">
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-xs font-semibold text-zinc-300 uppercase tracking-widest">
-              Dynamic Cooldown
-            </span>
-            <p className="text-[10px] text-zinc-500 mt-0.5">
-              win=5 bars · loss=15 bars · streak≥3 → 30 bars
-            </p>
-          </div>
-          <button
-            role="switch"
-            aria-checked={cfg.cooldown_enabled}
-            disabled={isActive}
-            onClick={() => handleChange("cooldown_enabled", !cfg.cooldown_enabled)}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors
-              disabled:opacity-40 disabled:cursor-not-allowed
-              ${cfg.cooldown_enabled ? "bg-blue-600" : "bg-zinc-600"}`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform
-                ${cfg.cooldown_enabled ? "translate-x-6" : "translate-x-1"}`}
-            />
-          </button>
-        </div>
-        {!cfg.cooldown_enabled && (
-          <p className="text-[10px] text-yellow-500 leading-snug">
-            Warning: cooldown disabled — bot will arm every bar regardless of streak
-          </p>
-        )}
       </div>
 
       <div className="flex items-center gap-3">
