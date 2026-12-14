@@ -29,6 +29,7 @@ const REFERENCE_OPTIONS = [
   { value: 2, label: 'VWAP approx' },
   { value: 3, label: 'Previous bar mid' },
   { value: 4, label: 'Current open' },
+  { value: 5, label: 'Live mid (current price)' },
 ]
 
 type FieldKind = 'number' | 'bool' | 'session' | 'reference'
@@ -37,6 +38,7 @@ const CONFIG_FIELDS: { key: string; label: string; step?: string; kind?: FieldKi
   { key: 'lots', label: 'Lot size', step: '0.01' },
   { key: 'distance_pips', label: 'Stop distance (pips)', step: '1' },
   { key: 'initial_sl_pips', label: 'Initial SL (pips)', step: '1' },
+  { key: 'sl_from_fill_pips', label: 'SL from fill (pips, 0 = off)', step: '1' },
   { key: 'trail_activation_pips', label: 'Trail activation (pips)', step: '1' },
   { key: 'trail_distance_pips', label: 'Trail distance (pips)', step: '1' },
   { key: 'trail_step_pips', label: 'Trail step (pips)', step: '1' },
@@ -46,6 +48,7 @@ const CONFIG_FIELDS: { key: string; label: string; step?: string; kind?: FieldKi
   { key: 'partial_tp_pips', label: 'Partial TP (0 = off)', step: '1' },
   { key: 'partial_close_pct', label: 'Partial close %', step: '1' },
   { key: 'max_holding_bars', label: 'Max holding (bars)', step: '1' },
+  { key: 'pending_expiry_bars', label: 'Pending expiry (bars, 0 = never)', step: '1' },
   { key: 'cooldown_bars', label: 'Cooldown (bars)', step: '1' },
   { key: 'arm_on_close', label: 'Arm on close', kind: 'bool' },
   { key: 'max_cycles_per_bar', label: 'Max cycles / bar (0 = off)', step: '1' },

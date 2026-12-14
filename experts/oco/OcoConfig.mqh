@@ -17,7 +17,8 @@ struct StrategyConfig
    ENUM_OCO_REF       reference_method;
    int                midpoint_bars;
    double             distance_pips;
-   double             initial_sl_pips;
+   double             initial_sl_pips;      // provisional stop, at order placement
+   double             sl_from_fill_pips;    // final stop distance from the ACTUAL fill
 
    // trailing
    double             trail_activation_pips;
@@ -58,6 +59,7 @@ struct StrategyConfig
       midpoint_bars          = 20;
       distance_pips          = 10.0;
       initial_sl_pips        = 80.0;
+      sl_from_fill_pips      = 7.0;
 
       trail_activation_pips  = 20.0;
       trail_distance_pips    = 30.0;
@@ -98,6 +100,8 @@ struct StrategyConfig
                                      { err = "invalid reference_method"; return false; }
       if(distance_pips <= 0)         { err = "distance_pips must be > 0"; return false; }
       if(initial_sl_pips <= 0)       { err = "initial_sl_pips must be > 0"; return false; }
+      // 0 disables the re-anchor and keeps the provisional stop.
+      if(sl_from_fill_pips < 0)      { err = "sl_from_fill_pips must be >= 0"; return false; }
       if(trail_activation_pips < 0)  { err = "trail_activation_pips must be >= 0"; return false; }
       if(trail_distance_pips <= 0)   { err = "trail_distance_pips must be > 0"; return false; }
       if(trail_step_pips < 0)        { err = "trail_step_pips must be >= 0"; return false; }
@@ -109,7 +113,8 @@ struct StrategyConfig
       if(partial_close_pct <= 0 || partial_close_pct > 100)
                                      { err = "partial_close_pct must be in (0,100]"; return false; }
       if(max_holding_bars < 0)       { err = "max_holding_bars must be >= 0"; return false; }
-      if(pending_expiry_bars <= 0)   { err = "pending_expiry_bars must be > 0"; return false; }
+      // 0 = the pending pair never expires; it stays until filled or cancelled.
+      if(pending_expiry_bars < 0)    { err = "pending_expiry_bars must be >= 0"; return false; }
       if(cooldown_bars < 0)          { err = "cooldown_bars must be >= 0"; return false; }
       if(max_cycles_per_bar < 0)     { err = "max_cycles_per_bar must be >= 0"; return false; }
       if(ema_fast <= 0 || ema_slow <= 0 || ema_fast >= ema_slow)
@@ -155,6 +160,7 @@ struct StrategyConfig
       WriteKV(h, "midpoint_bars",             IntegerToString(midpoint_bars));
       WriteKV(h, "distance_pips",             DoubleToString(distance_pips, 2));
       WriteKV(h, "initial_sl_pips",           DoubleToString(initial_sl_pips, 2));
+      WriteKV(h, "sl_from_fill_pips",         DoubleToString(sl_from_fill_pips, 2));
       WriteKV(h, "trail_activation_pips",     DoubleToString(trail_activation_pips, 2));
       WriteKV(h, "trail_distance_pips",       DoubleToString(trail_distance_pips, 2));
       WriteKV(h, "trail_step_pips",           DoubleToString(trail_step_pips, 2));
@@ -194,6 +200,7 @@ struct StrategyConfig
       else if(k == "midpoint_bars")        midpoint_bars = (int)StringToInteger(value);
       else if(k == "distance_pips")        distance_pips = StringToDouble(value);
       else if(k == "initial_sl_pips")      initial_sl_pips = StringToDouble(value);
+      else if(k == "sl_from_fill_pips")    sl_from_fill_pips = StringToDouble(value);
       else if(k == "trail_activation_pips")trail_activation_pips = StringToDouble(value);
       else if(k == "trail_distance_pips")  trail_distance_pips = StringToDouble(value);
       else if(k == "trail_step_pips")      trail_step_pips = StringToDouble(value);

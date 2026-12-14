@@ -161,6 +161,7 @@ public:
       m_pending_exit    = "";
       m_pending_since   = 0;
       m_trade.active    = false;
+      m_trade.reanchor_pending = false;
       m_group           = "";
       m_legs[0].active  = false;
       m_legs[1].active  = false;
@@ -213,7 +214,15 @@ public:
          m_cancel_required = true;
          CancelAllPending();
          ulong ticket = FindPositionById(pos_id);
-         if(ticket != 0 && !m_trade.active) AdoptPosition(ticket);
+         if(ticket != 0 && !m_trade.active)
+         {
+            AdoptPosition(ticket);
+            // The fill price is usually off the order price. Re-anchor at once
+            // so risk is exactly sl_from_fill_pips; retry later if the broker
+            // rejects this first attempt.
+            if(!ReanchorSlToFill())
+               m_trade.reanchor_pending = true;
+         }
          ReconcilePositions();
       }
       else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
@@ -392,6 +401,7 @@ public:
       s += JInt("midpoint_bars", m_cfg.midpoint_bars) + ",";
       s += JNum("distance_pips", m_cfg.distance_pips, 2) + ",";
       s += JNum("initial_sl_pips", m_cfg.initial_sl_pips, 2) + ",";
+      s += JNum("sl_from_fill_pips", m_cfg.sl_from_fill_pips, 2) + ",";
       s += JNum("trail_activation_pips", m_cfg.trail_activation_pips, 2) + ",";
       s += JNum("trail_distance_pips", m_cfg.trail_distance_pips, 2) + ",";
       s += JNum("trail_step_pips", m_cfg.trail_step_pips, 2) + ",";
@@ -436,6 +446,7 @@ public:
       v = JsonField(body, "midpoint_bars");          if(v != "") c.midpoint_bars = (int)StringToInteger(v);
       v = JsonField(body, "distance_pips");          if(v != "") c.distance_pips = StringToDouble(v);
       v = JsonField(body, "initial_sl_pips");        if(v != "") c.initial_sl_pips = StringToDouble(v);
+      v = JsonField(body, "sl_from_fill_pips");      if(v != "") c.sl_from_fill_pips = StringToDouble(v);
       v = JsonField(body, "trail_activation_pips");  if(v != "") c.trail_activation_pips = StringToDouble(v);
       v = JsonField(body, "trail_distance_pips");    if(v != "") c.trail_distance_pips = StringToDouble(v);
       v = JsonField(body, "trail_step_pips");        if(v != "") c.trail_step_pips = StringToDouble(v);
@@ -600,7 +611,21 @@ private:
       if(m_trade.active) return;
 
       // Expiry is a wall-clock deadline, not a bar boundary.
+      // --- OLD: cancelled and re-armed the pair on a timer, which in a slow
+      // market threw away perfectly good breakout levels.
+      // if(m_state == OCO_PENDING && m_cfg.pending_expiry_bars > 0 &&
+      //    (long)TimeCurrent() >= (long)m_pending_since + (long)m_cfg.pending_expiry_bars * 60)
+      // {
+      //    m_cancel_required = true;
+      //    if(!CancelAllPending()) return;
+      //    if(m_trade.active || m_fault) return;
+      //    m_state = OCO_WAITING;
+      //    m_next_arm_attempt = 0;
+      // }
+      // --- NEW: only expire when a positive bar count is configured. With
+      // pending_expiry_bars = 0 the pair is left untouched until it fills.
       if(m_state == OCO_PENDING && m_cfg.pending_expiry_bars > 0 &&
+         (long)m_pending_since > 0 &&
          (long)TimeCurrent() >= (long)m_pending_since + (long)m_cfg.pending_expiry_bars * 60)
       {
          m_cancel_required = true;
@@ -804,10 +829,26 @@ private:
       m_pending_since = TimeCurrent();
       if(m_pending_since <= 0)
          m_pending_since = iTime(_Symbol, PERIOD_M1, 0);
-      if(m_pending_since <= 0 || TimeCurrent() >= m_pending_since + m_cfg.pending_expiry_bars * 60)
+      // --- OLD: the pair was rejected as already expired. Kept for reference.
+      // if(m_pending_since <= 0 || TimeCurrent() >= m_pending_since + m_cfg.pending_expiry_bars * 60)
+      // {
+      //    m_last_error = "entry skipped: candle expiry already reached";
+      //    return;
+      // }
+      // --- NEW: pending_expiry_bars = 0 means the pair never expires, so a slow
+      // market leaves the same breakout levels working until one leg fills.
+      if(m_cfg.pending_expiry_bars > 0)
       {
-         m_last_error = "entry skipped: candle expiry already reached";
-         return;
+         if(m_pending_since <= 0)
+         {
+            m_last_error = "entry blocked: no time base for expiry";
+            return;
+         }
+         if(TimeCurrent() >= m_pending_since + m_cfg.pending_expiry_bars * 60)
+         {
+            m_last_error = "entry skipped: candle expiry already reached";
+            return;
+         }
       }
       buy_sl    = MathMin(buy_sl,    buy_stop  - minstop);
       sell_sl   = MathMax(sell_sl,   sell_stop + minstop);
@@ -927,8 +968,63 @@ private:
       m_trade.opened_at       = (datetime)PositionGetInteger(POSITION_TIME);
       m_trade.partial_done    = false;
       m_trade.bars_since_peak = 0;
+      m_trade.reanchor_pending = false;
       m_trade.active          = true;
       m_state                 = m_fault ? OCO_ERROR : OCO_ACTIVE;
+   }
+
+   //------------------------------------------------------------------
+   // Re-anchor the stop to the ACTUAL fill price.
+   //
+   // The pending order carries a provisional stop measured from the ORDER
+   // price. A stop order almost never fills exactly at its trigger, so the
+   // realised risk would drift by the slippage. Once the position exists we
+   // move the stop to exactly sl_from_fill_pips from the filled price, which
+   // makes the risk deterministic (7 pips stays 7 pips).
+   //
+   // Non-fatal by design: a rejection (e.g. 10016 while price is moving) just
+   // leaves reanchor_pending set, and ManageTrade() retries on the next tick.
+   // ------------------------------------------------------------------
+   bool ReanchorSlToFill()
+   {
+      if(m_cfg.sl_from_fill_pips <= 0.0)
+      {
+         m_trade.reanchor_pending = false;   // feature disabled
+         return true;
+      }
+      if(!m_trade.active || m_trade.position_ticket == 0) return false;
+      if(!PositionSelectByTicket(m_trade.position_ticket)) return false;
+
+      double pip    = m_pip;
+      double fill   = PositionGetDouble(POSITION_PRICE_OPEN);
+      if(fill <= 0.0) fill = m_trade.entry;
+      m_trade.entry = fill;
+
+      double target = (m_trade.type == POSITION_TYPE_BUY)
+                    ? NormalizeDouble(fill - m_cfg.sl_from_fill_pips * pip, _Digits)
+                    : NormalizeDouble(fill + m_cfg.sl_from_fill_pips * pip, _Digits);
+
+      double cur = PositionGetDouble(POSITION_SL);
+      if(MathAbs(cur - target) <= _Point * 0.5)
+      {
+         m_trade.initial_sl       = target;
+         m_trade.current_sl       = target;
+         m_trade.reanchor_pending = false;
+         return true;
+      }
+
+      if(ModifySL(target))
+      {
+         m_trade.initial_sl       = target;
+         m_trade.current_sl       = target;
+         m_trade.reanchor_pending = false;
+         Print("OCO: SL re-anchored to fill. entry=", fill, " sl=", target,
+               " risk=", m_cfg.sl_from_fill_pips, " pips");
+         return true;
+      }
+
+      m_trade.reanchor_pending = true;
+      return false;
    }
 
    void Fault(string message)
@@ -1082,6 +1178,13 @@ private:
    {
       if(!m_trade.active) return;
       if(!PositionSelectByTicket(m_trade.position_ticket)) return;
+
+      // Finish the fill-price re-anchor before any trailing logic runs, so the
+      // trail is measured from a deterministic stop and cannot fight it.
+      if(m_trade.reanchor_pending)
+      {
+         if(!ReanchorSlToFill()) return;
+      }
 
       double pip = m_pip;
       double bid = Bid();

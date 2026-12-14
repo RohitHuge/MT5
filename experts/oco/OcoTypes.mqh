@@ -75,6 +75,10 @@ struct OcoTrade
    double           mae;              // worst price seen against us
    int              t_to_mfe;         // seconds entry -> best price
    int              t_to_mae;         // seconds entry -> worst price
+   // Set when a position filled away from its pending-order price. The stop is
+   // then re-anchored to exactly sl_from_fill_pips from the ACTUAL fill, so the
+   // realised risk is deterministic regardless of entry slippage.
+   bool             reanchor_pending;
 };
 
 struct OcoClosedRecord
