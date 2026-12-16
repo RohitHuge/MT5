@@ -245,8 +245,24 @@ class OcoEngine:
 
     async def _check_breach(self, ts, bid, ask, conn, client, cfg) -> None:
         if ask >= self.buy_stop:
+            overshoot = (ask - self.buy_stop) / PIP
+            if overshoot > cfg.initial_sl_pips:
+                log.info(
+                    "SKIP BUY — overshot %.1f pips past OCO level "
+                    "(ask=%.2f stop=%.2f threshold=%.0f pips)",
+                    overshoot, ask, self.buy_stop, cfg.initial_sl_pips,
+                )
+                return
             await self._enter(ts, "BUY", self.buy_stop, bid, ask, conn, client, cfg)
         elif bid <= self.sell_stop:
+            overshoot = (self.sell_stop - bid) / PIP
+            if overshoot > cfg.initial_sl_pips:
+                log.info(
+                    "SKIP SELL — overshot %.1f pips past OCO level "
+                    "(bid=%.2f stop=%.2f threshold=%.0f pips)",
+                    overshoot, bid, self.sell_stop, cfg.initial_sl_pips,
+                )
+                return
             await self._enter(ts, "SELL", self.sell_stop, bid, ask, conn, client, cfg)
 
     # ── entry ─────────────────────────────────────────────────────────────────
